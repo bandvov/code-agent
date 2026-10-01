@@ -73,6 +73,8 @@ class Agent:
         self.llm = LLM(model=self.config.model)
         self.max_steps = self.config.max_steps
         self.session_name = "default"          # current session
+        self.recovery_attempts = 0
+        self.max_recovery_attempts = 4
 
         if self.config.workspace:
             set_workspace(Path.cwd() / self.config.workspace)
@@ -243,6 +245,17 @@ class Agent:
 
     def _inject_recovery_prompt(self, tool_name: str, result: str) -> None:
         """Force the model into a recovery / fix mindset."""
+        self.recovery_attempts += 1
+        if self.recovery_attempts > self.max_recovery_attempts:
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    "You have failed to recover after several attempts. "
+                    "Stop and explain what went wrong and what the user should do next."
+                )
+            })
+            return
+
         recovery_message = f"""The previous tool call (`{tool_name}`) failed or produced errors.
 
     Tool result:
@@ -378,6 +391,7 @@ class Agent:
                 continue  # go back to the model with tool results
 
             # No tool calls → final answer already streamed
+            self.recovery_attempts = 0
             self.save()
             return
 
