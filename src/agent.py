@@ -80,6 +80,11 @@ class Agent:
         self.session_name = "default"          # current session
         self.recovery_attempts = 0
         self.max_recovery_attempts = 4
+        self.session_tokens = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
 
         if self.config.workspace:
             set_workspace(Path.cwd() / self.config.workspace)
@@ -295,6 +300,31 @@ class Agent:
         })
         self._worktree_created = True
 
+    def _accumulate_usage(self) -> None:
+        """Add the last LLM call usage into the session totals."""
+        usage = self.llm.last_usage
+        if usage["total_tokens"] == 0:
+            return
+
+        self.session_tokens["prompt_tokens"] += usage["prompt_tokens"]
+        self.session_tokens["completion_tokens"] += usage["completion_tokens"]
+        self.session_tokens["total_tokens"] += usage["total_tokens"]
+
+
+    def _print_usage(self) -> None:
+        """Print usage of the last call + session total."""
+        usage = self.llm.last_usage
+        if usage["total_tokens"] == 0:
+            return
+
+        self._accumulate_usage()
+
+        console.print(
+            f"[dim]Tokens: {usage['prompt_tokens']} prompt + "
+            f"{usage['completion_tokens']} completion = {usage['total_tokens']} "
+            f"(session: {self.session_tokens['total_tokens']})[/dim]"
+        )
+
     # ---------- Main loop ----------
 
     def run(self, user_input: str) -> None:
@@ -330,6 +360,14 @@ class Agent:
                 console.print(f"[green]Deleted session '{name}'[/green]")
             else:
                 console.print(f"[red]Session '{name}' not found[/red]")
+            return
+        if lower in {"/tokens"}:
+            t = self.session_tokens
+            console.print(
+                f"Session tokens — prompt: {t['prompt_tokens']}, "
+                f"completion: {t['completion_tokens']}, "
+                f"total: {t['total_tokens']}"
+            )
             return
 
         # ---- normal agent turn ----
@@ -418,6 +456,7 @@ class Agent:
             # No tool calls → final answer already streamed
             self.recovery_attempts = 0
             self.save()
+            self._print_usage()
             return
 
         console.print("[red]Reached max steps[/red]")
