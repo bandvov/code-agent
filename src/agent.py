@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 from typing import Any
 from rich.console import Console
 from rich.markdown import Markdown
@@ -35,6 +36,12 @@ SYSTEM_PROMPT = """You are a careful coding agent running locally.
 5. Relevant files may be automatically injected into the conversation. Use them. You can still call read_file if you need more.
 6. Make small, correct changes.
 7. After making code changes with search_replace, apply_edits, or write_file, you should call `run_tests` to verify the changes (unless the user says otherwise).
+
+=== Error Recovery ===
+- When a tool fails or tests fail, you must enter recovery mode.
+- Always start recovery by calling the `think` tool.
+- Never pretend that a failed action succeeded.
+- Keep fixing until the error is resolved or you clearly explain why it cannot be fixed.
 
 === Rules ===
 - Never invent file contents — read them first.
@@ -205,6 +212,53 @@ class Agent:
             )
         })
 
+    def _is_failure(self, tool_name: str, result: str) -> bool:
+        """Detect whether a tool result indicates failure."""
+        result_lower = result.lower()
+
+        failure_signals = [
+            "error:",
+            "failed",
+            "traceback",
+            "exception",
+            "not found",
+            "no matches found",
+            "old_string not found",
+            "user cancelled",
+            "exit code",
+            "assertionerror",
+            "failed tests",
+            "failures=",
+            "errors=",
+        ]
+
+        # Special case for run_tests / pytest
+        if tool_name in {"run_tests", "run_shell"}:
+            if "passed" in result_lower and "failed" not in result_lower:
+                return False
+            if re.search(r"\d+\s+failed", result_lower):
+                return True
+
+        return any(signal in result_lower for signal in failure_signals)
+
+    def _inject_recovery_prompt(self, tool_name: str, result: str) -> None:
+        """Force the model into a recovery / fix mindset."""
+        recovery_message = f"""The previous tool call (`{tool_name}`) failed or produced errors.
+
+    Tool result:
+    {result[:2000]}
+
+    You must now recover:
+    1. Use the `think` tool to analyze what went wrong.
+    2. Decide the most likely cause.
+    3. Take corrective action (read more context, fix the code, or adjust the command).
+    4. Do not claim success until the problem is actually resolved.
+    """
+        self.messages.append({
+            "role": "user",
+            "content": recovery_message
+        })
+
     # ---------- Main loop ----------
 
     def run(self, user_input: str) -> None:
@@ -312,7 +366,15 @@ class Agent:
                         "content": result,
                         "tool_call_id": call.get("id", name),
                     })
+
+                    # Encourage tests after successful edits
                     self._maybe_suggest_tests(name)
+
+                    # NEW: Error recovery
+                    if self._is_failure(name, result):
+                        console.print(
+                            "[bold red]⚠ Failure detected — entering recovery mode[/bold red]")
+                        self._inject_recovery_prompt(name, result)
                 continue  # go back to the model with tool results
 
             # No tool calls → final answer already streamed
