@@ -1,28 +1,28 @@
 # Code Agent
-
 A local-first AI coding agent that runs entirely on your machine using Ollama.
 
-It can read and edit your codebase, run shell commands, search code, manage git, and keep conversation sessions — all without sending your code to the cloud.
+It can read and edit your codebase, run shell commands, search code, manage git, run tests, recover from errors, and optionally work in an isolated git worktree — all without sending your code to the cloud.
 
 ## Features
-
 - **Fully local** — works with any Ollama model
 - Smart context packing (automatically finds relevant files)
 - Multi-file edits with dry-run preview
 - Planning step (`think` tool)
+- Automatic test running after edits
+- Error recovery (detects failures and forces fix loops)
+- Optional git worktree isolation
 - Session persistence (`/save`, `/load`)
 - Safety confirmations before writing files or running commands
 - Repo map + code search
 - Streaming responses
 
 ## Requirements
-
 - Python 3.10+
 - [Ollama](https://ollama.com) installed and running
 - A coding model (recommended: `qwen2.5-coder:14b` or larger)
+- Git (optional, required for worktree features)
 
 ## Installation
-
 ```bash
 git clone <your-repo-url> code-agent
 cd code-agent
@@ -34,17 +34,17 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e .
 ```
 
-## Usagetext
-
+## Usage
 ```
+you> What does this project do?
 you> Add input validation to the register endpoint
-you> Fix the bug in auth.py
-you> Write tests for the payment service
-you> Show me the current git diff
+you> Fix the bug in auth.py when password is empty
+you> Refactor the UserService to use dependency injection
+you> Write tests for the payment module
+you> Show me the git diff
 ```
 
 ## Built-in commands
-
 |Command|Description|
 |-------|-----------|
 |`/clear`| Reset conversation history|
@@ -57,12 +57,17 @@ you> Show me the current git diff
 Sessions are stored in `.code-agent/sessions/` inside your project.
 
 ## Configuration
-
 Create a `.code-agent.yaml` file in the root of your project:
 
 ```yaml
 model: qwen2.5-coder:14b
 max_steps: 20
+
+# Automatically run tests after code changes
+auto_test: true
+
+# Work in an isolated git worktree + branch
+use_worktree: false
 
 system_prompt_extra: |
   This is a FastAPI project using Poetry and pytest.
@@ -77,7 +82,6 @@ require_confirmation:
 The agent automatically discovers this file by walking up the directory tree.
 
 ## Available Tools
-
 |Tool|Purpose|
 |----|-------|
 |`think`|Plan before acting|
@@ -91,13 +95,29 @@ The agent automatically discovers this file by walking up the directory tree.
 |`run_shell`|Run terminal commands|
 |`git_status`|Show git status|
 |`git_diff`|Show git diff|
+|`run_tests`|Detect and run the project test suite|
+|`create_worktree`|Create isolated git worktree + branch|
+|`cleanup_worktree`|Remove a worktree and its branch|
+|`list_worktrees`|List existing git worktrees|
+
+## Automatic Testing
+When `auto_test: true`, the agent is encouraged to run tests after making code changes. It automatically detects common test runners (`pytest`, `npm test`, `cargo test`, `go test`, etc.).
+
+## Error Recovery
+If a tool fails or tests fail, the agent enters recovery mode:Analyzes the error
+Re-reads relevant context
+Attempts to fix the problem
+Re-runs tests when appropriate
+
+## Git Worktree Isolation
+When `use_worktree: true` (or when requested), the agent can create an isolated branch and worktree under `.code-agent/worktrees/`. This keeps experimental changes safely separated from your main working tree.
 
 ## Tips
-
 - Prefer larger coding models (14B+) for better tool use and reasoning.
 - Be specific in your requests.
-- Let the agent show a dry-run preview (apply_edits) before applying big changes.
-- Use /clear when switching to a completely different task.
+- Let the agent show a dry-run preview (`apply_edits`) before applying big changes.
+- Use `/clear` when switching to a completely different task.
+- Add `.code-agent/` to your `.gitignore` if you don’t want to commit sessions or worktrees.
 
 
 
