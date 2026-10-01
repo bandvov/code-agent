@@ -1,0 +1,323 @@
+import json
+from pathlib import Path
+from typing import Any
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.table import Table
+
+from src.context import pack_context
+
+from .llm import LLM
+from .tools import TOOLS_SCHEMA, execute_tool
+from .config import AgentConfig, load_config
+from .safety import set_workspace
+from .session import save_session, load_session, list_sessions, delete_session
+
+console = Console()
+
+SYSTEM_PROMPT = """You are a careful coding agent running locally.
+
+=== Tools ===
+- think          → reason and plan (no side effects). Use this first on non-trivial tasks.
+- read_file, list_dir, search_code → explore
+- search_replace → preferred way to edit existing files
+- write_file     → only for new files or complete rewrites
+- run_shell, git_status, git_diff → terminal & git
+- apply_edits    → apply a set of edits to a file (preferred over write_file)
+- run_tests      → run tests in the project (if any)
+- search_replace and apply_edits are preferred over write_file for safety.
+
+=== Workflow ===
+1. For any non-trivial request, start by calling the `think` tool with a short plan.
+2. If you need project overview → call `repo_map`
+3. Inspect relevant files with `read_file` / `search_code` before editing.
+4. Prefer `apply_edits` (with dry_run=true first) or `search_replace`.
+5. Relevant files may be automatically injected into the conversation. Use them. You can still call read_file if you need more.
+6. Make small, correct changes.
+7. After making code changes with search_replace, apply_edits, or write_file, you should call `run_tests` to verify the changes (unless the user says otherwise).
+
+=== Rules ===
+- Never invent file contents — read them first.
+- Keep old_string in `search_replace` unique and exact.
+- Be concise in final answers.
+"""
+
+MAX_TOOL_RESULT_CHARS = 6000
+MAX_MESSAGES = 28
+
+
+def truncate_text(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n\n...[truncated, original length {len(text)} chars]"
+
+
+def trim_history(messages: list[dict]) -> list[dict]:
+    if len(messages) <= MAX_MESSAGES:
+        return messages
+    system = messages[0]
+    recent = messages[-(MAX_MESSAGES - 1):]
+    return [system] + recent
+
+
+class Agent:
+    def __init__(self, config: AgentConfig | None = None):
+        self.config = config or load_config()
+        self.llm = LLM(model=self.config.model)
+        self.max_steps = self.config.max_steps
+        self.session_name = "default"          # current session
+
+        if self.config.workspace:
+            set_workspace(Path.cwd() / self.config.workspace)
+
+        system = SYSTEM_PROMPT
+        if self.config.system_prompt_extra.strip():
+            system += "\n\n" + self.config.system_prompt_extra.strip()
+
+        self.messages: list[dict] = [
+            {"role": "system", "content": system}
+        ]
+
+    # ---------- Session helpers ----------
+
+    def save(self, name: str | None = None) -> None:
+        name = name or self.session_name
+        self.session_name = name
+        path = save_session(name, self.messages, self.config.model)
+        console.print(f"[green]Session saved:[/green] {path}")
+
+    def load(self, name: str) -> bool:
+        data = load_session(name)
+        if not data:
+            console.print(f"[red]Session '{name}' not found[/red]")
+            return False
+
+        self.messages = data["messages"]
+        self.session_name = name
+        console.print(f"[green]Loaded session '{name}'[/green] "
+                      f"({len(self.messages)} messages)")
+        return True
+
+    def clear_history(self) -> None:
+        system = self.messages[0]
+        self.messages = [system]
+        self.save()          # also update the saved file
+        console.print("[green]History cleared.[/green]")
+
+    def show_sessions(self) -> None:
+        sessions = list_sessions()
+        if not sessions:
+            console.print("No saved sessions.")
+            return
+
+        table = Table(title="Saved sessions")
+        table.add_column("Name", style="cyan")
+        table.add_column("Updated")
+        table.add_column("Messages", justify="right")
+        table.add_column("Model")
+
+        for s in sessions:
+            table.add_row(s["name"], s["updated"],
+                          str(s["messages"]), s["model"])
+
+        console.print(table)
+
+    def _maybe_force_think(self, user_input: str) -> None:
+        """
+        For non-trivial requests, gently push the model to plan first.
+        We do this by injecting a hidden user message.
+        """
+        trivial = len(user_input.split()) < 6 or any(
+            user_input.lower().startswith(w)
+            for w in ("what", "show", "list", "read", "cat", "ls", "status", "diff")
+        )
+        if trivial:
+            return
+
+        # Soft encouragement — works well with most local models
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "Before doing anything else, use the `think` tool to write a short plan "
+                "of the steps you will take."
+            )
+        })
+
+    def _inject_repo_map_once(self) -> None:
+        """Add a repo map to context the first time in a session (optional)."""
+        # Only do it if history is still short (new session)
+        if len(self.messages) > 3:
+            return
+
+        try:
+            from .tools import repo_map
+            overview = repo_map(max_depth=2, max_files=50)
+            self.messages.append({
+                "role": "user",
+                "content": f"Here is the current repository overview:\n\n{overview}"
+            })
+            self.messages.append({
+                "role": "assistant",
+                "content": "Understood. I have the project structure."
+            })
+        except Exception:
+            pass
+
+    def _inject_smart_context(self, user_input: str) -> None:
+        """
+        Automatically add relevant files to the conversation
+        for non-trivial requests.
+        """
+        # Skip very short / trivial commands
+        if len(user_input.split()) < 4:
+            return
+
+        context_block = pack_context(user_input, max_files=5)
+        if not context_block:
+            return
+
+        # Inject as a user message so the model sees it
+        self.messages.append({
+            "role": "user",
+            "content": context_block
+        })
+        # Optional: small acknowledgement so the roles stay balanced
+        self.messages.append({
+            "role": "assistant",
+            "content": "I have loaded the most relevant files for this request."
+        })
+
+    def _maybe_suggest_tests(self, tool_name: str) -> None:
+        """Encourage the model to run tests after editing tools."""
+        if not self.config.auto_test:
+            return
+
+        editing_tools = {"search_replace", "apply_edits", "write_file"}
+        if tool_name not in editing_tools:
+            return
+
+        # Soft reminder injected into history
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "You just made code changes. "
+                "Please run the tests using the `run_tests` tool to verify everything still works."
+            )
+        })
+
+    # ---------- Main loop ----------
+
+    def run(self, user_input: str) -> None:
+        cmd = user_input.strip()
+        lower = cmd.lower()
+
+        # ---- built-in commands (unchanged) ----
+        if lower in {"/clear", "clear"}:
+            self.clear_history()
+            return
+        if lower in {"/sessions", "sessions"}:
+            self.show_sessions()
+            return
+        if lower.startswith("/save"):
+            parts = cmd.split(maxsplit=1)
+            name = parts[1].strip() if len(parts) > 1 else self.session_name
+            self.save(name)
+            return
+        if lower.startswith("/load"):
+            parts = cmd.split(maxsplit=1)
+            if len(parts) < 2:
+                console.print("Usage: /load <session_name>")
+                return
+            self.load(parts[1].strip())
+            return
+        if lower.startswith("/delete"):
+            parts = cmd.split(maxsplit=1)
+            if len(parts) < 2:
+                console.print("Usage: /delete <session_name>")
+                return
+            name = parts[1].strip()
+            if delete_session(name):
+                console.print(f"[green]Deleted session '{name}'[/green]")
+            else:
+                console.print(f"[red]Session '{name}' not found[/red]")
+            return
+
+        # ---- normal agent turn ----
+        self.messages.append({"role": "user", "content": user_input})
+        self._inject_smart_context(user_input)
+        self._maybe_force_think(user_input)
+
+        for step in range(self.max_steps):
+            self.messages = trim_history(self.messages)
+            console.print(f"[dim]── step {step + 1} ──[/dim]")
+
+            # ---------- STREAMING ----------
+            stream = self.llm.chat(
+                self.messages, tools=TOOLS_SCHEMA, stream=True)
+
+            full_content = ""
+            tool_calls = []          # collected tool calls
+            current_tool_call = None
+
+            # Live printing
+            console.print("[bold cyan]assistant>[/bold cyan] ", end="")
+
+            for chunk in stream:
+                message = chunk.get("message", {})
+
+                # Text content
+                content_piece = message.get("content") or ""
+                if content_piece:
+                    full_content += content_piece
+                    console.print(content_piece, end="")
+
+                # Tool calls (Ollama streams them too)
+                if "tool_calls" in message and message["tool_calls"]:
+                    # In practice Ollama usually sends the full tool_calls at once
+                    # but we handle both cases
+                    tool_calls = message["tool_calls"]
+
+            console.print()          # newline after streaming finishes
+
+            # Build the final assistant message
+            assistant_msg: dict[str, Any] = {"role": "assistant"}
+            if full_content:
+                assistant_msg["content"] = full_content
+            if tool_calls:
+                assistant_msg["tool_calls"] = tool_calls
+
+            self.messages.append(assistant_msg)
+
+            # ---------- TOOL EXECUTION ----------
+            if tool_calls:
+                for call in tool_calls:
+                    name = call["function"]["name"]
+                    args = call["function"]["arguments"]
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except json.JSONDecodeError:
+                            args = {}
+
+                    console.print(f"[yellow]→ {name}({args})[/yellow]")
+                    result = execute_tool(name, args, self.config)
+                    result = truncate_text(result)
+
+                    display = result if len(
+                        result) < 900 else result[:900] + "\n... (truncated)"
+                    console.print(f"[green]← {display}[/green]")
+
+                    self.messages.append({
+                        "role": "tool",
+                        "content": result,
+                        "tool_call_id": call.get("id", name),
+                    })
+                    self._maybe_suggest_tests(name)
+                continue  # go back to the model with tool results
+
+            # No tool calls → final answer already streamed
+            self.save()
+            return
+
+        console.print("[red]Reached max steps[/red]")
+        self.save()

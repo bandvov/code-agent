@@ -1,0 +1,683 @@
+import re
+import subprocess
+from typing import Any
+from difflib import unified_diff
+from pathlib import Path
+import os
+
+from rich.console import Console
+from .safety import resolve_safe_path, is_dangerous_command, WORKSPACE
+from .config import AgentConfig
+# ---------- Actual tool functions ----------
+
+console = Console()
+
+# Extensions we consider "source code"
+CODE_EXTENSIONS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
+    ".c", ".cpp", ".h", ".hpp", ".rb", ".php", ".swift", ".kt",
+    ".cs", ".vue", ".svelte"
+}
+
+# Files that are usually important
+IMPORTANT_NAMES = {
+    "main.py", "app.py", "index.js", "index.ts", "main.go", "main.rs",
+    "manage.py", "wsgi.py", "asgi.py", "server.js", "app.js",
+    "package.json", "pyproject.toml", "requirements.txt", "Cargo.toml",
+    "go.mod", "pom.xml", "build.gradle", "Makefile", "Dockerfile",
+    "README.md", "readme.md", ".env.example", "tsconfig.json",
+    "setup.py", "setup.cfg"
+}
+
+
+def read_file(path: str) -> str:
+    p = resolve_safe_path(path)
+    if not p.is_file():
+        return f"Error: {path} is not a file"
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def write_file(path: str, content: str) -> str:
+    p = resolve_safe_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    return f"Wrote {len(content)} bytes to {path}"
+
+
+def list_dir(path: str = ".") -> str:
+    p = resolve_safe_path(path)
+    if not p.is_dir():
+        return f"Error: {path} is not a directory"
+    entries = []
+    for item in sorted(p.iterdir()):
+        kind = "dir" if item.is_dir() else "file"
+        entries.append(f"{kind:4} {item.name}")
+    return "\n".join(entries) or "(empty)"
+
+
+def run_shell(command: str) -> str:
+    if is_dangerous_command(command):
+        return "Error: Command blocked by safety filter"
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            cwd=WORKSPACE,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        out = result.stdout
+        if result.stderr:
+            out += "\nSTDERR:\n" + result.stderr
+        if result.returncode != 0:
+            out += f"\n[exit code {result.returncode}]"
+        return out or "(no output)"
+    except subprocess.TimeoutExpired:
+        return "Error: Command timed out (30s)"
+    except Exception as e:
+        return f"Error: {e}"
+
+
+def search_code(query: str, path: str = ".", file_pattern: str = "*") -> str:
+    """
+    Search for a string or regex across files.
+    Uses ripgrep if available, otherwise falls back to pure Python.
+    """
+    root = resolve_safe_path(path)
+    if not root.exists():
+        return f"Error: path {path} does not exist"
+
+    # Try ripgrep first (much faster)
+    try:
+        cmd = ["rg", "--line-number", "--color", "never",
+               "--glob", file_pattern, query, str(root)]
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode in (0, 1):  # 0 = matches, 1 = no matches
+            output = result.stdout.strip()
+            return output if output else "No matches found"
+        # if rg fails for other reasons, fall through
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+
+    # Pure Python fallback
+    matches = []
+    pattern = re.compile(query, re.IGNORECASE)
+    glob = file_pattern if file_pattern != "*" else "**/*"
+
+    for file_path in root.glob(glob):
+        if not file_path.is_file():
+            continue
+        # skip common binary / large folders
+        if any(part in file_path.parts for part in {".git", "node_modules", "__pycache__", ".venv", "dist", "build"}):
+            continue
+        try:
+            text = file_path.read_text(encoding="utf-8", errors="ignore")
+            for i, line in enumerate(text.splitlines(), 1):
+                if pattern.search(line):
+                    rel = file_path.relative_to(WORKSPACE)
+                    matches.append(f"{rel}:{i}: {line.strip()}")
+                    if len(matches) >= 50:  # limit results
+                        matches.append("... (truncated)")
+                        return "\n".join(matches)
+        except Exception:
+            continue
+
+    return "\n".join(matches) if matches else "No matches found"
+
+
+def git_status() -> str:
+    return run_shell("git status --short")
+
+
+def git_diff(staged: bool = False) -> str:
+    cmd = "git diff --staged" if staged else "git diff"
+    return run_shell(cmd)
+
+
+def search_replace(
+    path: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> str:
+    """
+    Replace exact occurrences of old_string with new_string in a file.
+    By default replaces only the first occurrence.
+    Set replace_all=True to replace every occurrence.
+    """
+    p = resolve_safe_path(path)
+    if not p.is_file():
+        return f"Error: {path} is not a file"
+
+    try:
+        content = p.read_text(encoding="utf-8")
+    except Exception as e:
+        return f"Error reading file: {e}"
+
+    count = content.count(old_string)
+
+    if count == 0:
+        # Help the model by showing a short preview of the file
+        preview = "\n".join(content.splitlines()[:12])
+        return (
+            f"Error: old_string not found in {path}.\n"
+            f"Make sure the text matches exactly (including whitespace).\n"
+            f"File preview (first lines):\n{preview}"
+        )
+
+    if count > 1 and not replace_all:
+        return (
+            f"Error: old_string found {count} times. "
+            f"Either make old_string more specific or set replace_all=true."
+        )
+
+    if replace_all:
+        new_content = content.replace(old_string, new_string)
+        replaced = count
+    else:
+        new_content = content.replace(old_string, new_string, 1)
+        replaced = 1
+
+    p.write_text(new_content, encoding="utf-8")
+    return f"Successfully replaced {replaced} occurrence(s) in {path}"
+
+
+def think(thought: str) -> str:
+    """
+    Scratchpad for reasoning. Does not change any files or run commands.
+    Use this to plan before making edits.
+    """
+    return "Thought recorded."
+
+
+def _preview_replace(content: str, old: str, new: str) -> str:
+    """Return a unified diff preview for one replacement."""
+    if old not in content:
+        return "  (old_string not found)"
+
+    new_content = content.replace(old, new, 1)
+    diff = unified_diff(
+        content.splitlines(keepends=True),
+        new_content.splitlines(keepends=True),
+        fromfile="before",
+        tofile="after",
+        n=3,
+    )
+    return "".join(diff)
+
+
+def apply_edits(edits: list[dict], dry_run: bool = True) -> str:
+    """
+    Apply multiple search/replace edits at once.
+
+    Each edit is a dict: {"path": str, "old_string": str, "new_string": str}
+
+    By default runs in dry_run=True (only shows preview).
+    Set dry_run=False to actually write the files.
+    """
+    if not edits:
+        return "No edits provided."
+
+    previews = []
+    valid_edits = []
+
+    for i, edit in enumerate(edits, 1):
+        path = edit.get("path")
+        old = edit.get("old_string")
+        new = edit.get("new_string")
+
+        if not all([path, old is not None, new is not None]):
+            previews.append(f"[{i}] Invalid edit (missing fields): {edit}")
+            continue
+
+        try:
+            p = resolve_safe_path(path)
+            if not p.is_file():
+                previews.append(f"[{i}] {path} — file not found")
+                continue
+
+            content = p.read_text(encoding="utf-8")
+            count = content.count(old)
+
+            if count == 0:
+                previews.append(f"[{i}] {path} — old_string not found")
+                continue
+            if count > 1:
+                previews.append(
+                    f"[{i}] {path} — old_string found {count} times (must be unique)"
+                )
+                continue
+
+            diff_text = _preview_replace(content, old, new)
+            previews.append(f"[{i}] {path}\n{diff_text}")
+            valid_edits.append((p, content, old, new))
+
+        except Exception as e:
+            previews.append(f"[{i}] {path} — error: {e}")
+
+    preview_report = "\n\n".join(previews)
+
+    if not valid_edits:
+        return "No valid edits to apply.\n\n" + preview_report
+
+    if dry_run:
+        return (
+            f"DRY RUN — {len(valid_edits)} edit(s) ready to apply.\n"
+            f"Call again with dry_run=false to write the files.\n\n"
+            + preview_report
+        )
+
+    # Actually apply
+    applied = 0
+    for p, content, old, new in valid_edits:
+        new_content = content.replace(old, new, 1)
+        p.write_text(new_content, encoding="utf-8")
+        applied += 1
+
+    return f"Successfully applied {applied} edit(s).\n\n" + preview_report
+
+
+def repo_map(max_depth: int = 3, max_files: int = 80) -> str:
+    """
+    Generate a compact map of the repository.
+    Shows:
+    - Important files (entry points, configs)
+    - A pruned directory tree
+    - Simple stats
+    """
+    root = WORKSPACE
+    important = []
+    tree_lines = []
+    total_files = 0
+    code_files = 0
+
+    def is_ignored(path: Path) -> bool:
+        ignored_dirs = {
+            ".git", ".svn", "node_modules", "__pycache__", ".venv", "venv",
+            "dist", "build", ".next", ".nuxt", "target", "vendor",
+            ".mypy_cache", ".ruff_cache", ".pytest_cache", "coverage"
+        }
+        return any(part in ignored_dirs for part in path.parts)
+
+    # Walk the tree
+    for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+
+        # Prune ignored directories in-place
+        dirnames[:] = [d for d in dirnames if not is_ignored(current / d)]
+
+        rel_dir = current.relative_to(root)
+        depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
+
+        if depth > max_depth:
+            dirnames.clear()
+            continue
+
+        # Directory header
+        indent = "  " * depth
+        if depth == 0:
+            tree_lines.append(f"{root.name}/")
+        else:
+            tree_lines.append(f"{indent}{current.name}/")
+
+        for name in sorted(filenames):
+            total_files += 1
+            file_path = current / name
+            rel_path = file_path.relative_to(root)
+
+            if is_ignored(file_path):
+                continue
+
+            suffix = file_path.suffix.lower()
+            if suffix in CODE_EXTENSIONS:
+                code_files += 1
+
+            # Collect important files
+            if name in IMPORTANT_NAMES or name.endswith((".toml", ".yaml", ".yml", ".json", ".ini", ".cfg")):
+                important.append(str(rel_path))
+
+            # Add to tree (with limit)
+            if len(tree_lines) < max_files:
+                tree_lines.append(f"{indent}  {name}")
+
+    # Build final report
+    lines = []
+    lines.append("=== REPO MAP ===")
+    lines.append(f"Root: {root}")
+    lines.append(
+        f"Total files scanned: {total_files}  |  Code files: {code_files}")
+    lines.append("")
+
+    if important:
+        lines.append("--- Important files ---")
+        for f in sorted(set(important))[:40]:
+            lines.append(f"  {f}")
+        lines.append("")
+
+    lines.append("--- Directory tree (pruned) ---")
+    lines.extend(tree_lines[:max_files])
+    if len(tree_lines) > max_files:
+        lines.append(
+            f"  ... (truncated, {len(tree_lines) - max_files} more entries)")
+
+    lines.append("")
+    lines.append(
+        "Tip: Use read_file / search_code on the important files above to understand the project.")
+    return "\n".join(lines)
+
+
+def detect_and_run_tests() -> str:
+    """
+    Try to detect the project's test runner and execute it.
+    Returns the output of the test command.
+    """
+    root = WORKSPACE
+
+    # Detection order (most common first)
+    candidates = [
+        # Python
+        (root / "pyproject.toml", "pytest -q"),
+        (root / "pytest.ini", "pytest -q"),
+        (root / "setup.cfg", "pytest -q"),
+        (root / "tox.ini", "pytest -q"),
+        (root / "manage.py", "python manage.py test"),
+        # Node
+        (root / "package.json", "npm test -- --watchAll=false"),
+        # Rust
+        (root / "Cargo.toml", "cargo test"),
+        # Go
+        (root / "go.mod", "go test ./..."),
+        # Generic fallback
+        (root / "Makefile", "make test"),
+    ]
+
+    for marker, command in candidates:
+        if marker.exists():
+            return run_shell(command)
+
+    # Last resort: try pytest anyway
+    return run_shell("pytest -q")
+
+# ---------- Tool registry ----------
+
+
+TOOL_FUNCTIONS = {
+    "read_file": read_file,
+    "write_file": write_file,
+    "search_replace": search_replace,
+    "list_dir": list_dir,
+    "run_shell": run_shell,
+    "search_code": search_code,
+    "git_status": git_status,
+    "git_diff": git_diff,
+    "think": think,
+    "apply_edits": apply_edits,
+    "repo_map": repo_map,
+    "run_tests": detect_and_run_tests,
+}
+
+# OpenAI / Ollama tool schema format
+TOOLS_SCHEMA = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read the contents of a file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path to the file"}
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write content to a file (creates parent dirs if needed)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "List files and directories",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Directory path (default '.')"}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_shell",
+            "description": "Run a shell command in the workspace (use carefully)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"}
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_code",
+            "description": "Search for a string or regex pattern across the codebase. Returns matching lines with file:line.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Text or regex to search for"},
+                    "path": {"type": "string", "description": "Directory to search in (default '.')"},
+                    "file_pattern": {"type": "string", "description": "Glob pattern, e.g. '*.py' (default '*')"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_status",
+            "description": "Show git status (short format)",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_diff",
+            "description": "Show git diff. Set staged=true for staged changes only.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "staged": {"type": "boolean", "description": "Show staged diff only"}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_replace",
+            "description": (
+                "Make a precise edit by replacing an exact string in a file. "
+                "Prefer this over write_file for existing files. "
+                "old_string must match exactly (including indentation and newlines)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path to the file"
+                    },
+                    "old_string": {
+                        "type": "string",
+                        "description": "Exact text to find (must be unique unless replace_all=true)"
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "Text that will replace old_string"
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Replace every occurrence (default false)"
+                    },
+                },
+                "required": ["path", "old_string", "new_string"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "think",
+            "description": (
+                "Use this tool to reason and plan before taking action. "
+                "Write your step-by-step plan, what you need to inspect, "
+                "and what changes you intend to make. "
+                "This tool has no side effects."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "thought": {
+                        "type": "string",
+                        "description": "Your detailed reasoning and plan"
+                    }
+                },
+                "required": ["thought"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apply_edits",
+            "description": (
+                "Propose or apply multiple precise edits at once. "
+                "Always call first with dry_run=true to preview the changes. "
+                "Each edit must have a unique old_string."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "old_string": {"type": "string"},
+                                "new_string": {"type": "string"},
+                            },
+                            "required": ["path", "old_string", "new_string"],
+                        },
+                        "description": "List of search/replace edits"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "If true (default), only show preview without writing"
+                    },
+                },
+                "required": ["edits"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_map",
+            "description": (
+                "Get a compact overview of the whole repository: "
+                "important files, entry points, config files, and a pruned directory tree. "
+                "Use this at the beginning of a task or when you need to understand project structure."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "How deep to traverse directories (default 3)"
+                    },
+                    "max_files": {
+                        "type": "integer",
+                        "description": "Maximum entries in the tree (default 80)"
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_tests",
+            "description": (
+                "Detect and run the project's test suite "
+                "(pytest, npm test, cargo test, go test, etc.). "
+                "Use this after making code changes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+]
+
+
+def execute_tool(name: str, arguments: dict[str, Any], config: AgentConfig) -> str:
+    if name in config.disabled_tools:
+        return f"Tool '{name}' is disabled in config"
+
+    # Special case: apply_edits
+    if name == "apply_edits":
+        dry_run = arguments.get("dry_run", True)
+        if dry_run is False:          # only confirm when writing
+            console.print(
+                "\n[bold yellow]About to apply the following edits:[/bold yellow]")
+            # We let the tool itself print the preview, then ask
+            # For simplicity we ask before calling:
+            answer = console.input(
+                "Apply these changes to disk? [y/N] ").strip().lower()
+            if not answer.startswith("y"):
+                return "User cancelled the edits"
+        return apply_edits(**arguments)
+
+    # Normal confirmation for other dangerous tools
+    if name in config.require_confirmation:
+        console.print(
+            f"\n[bold yellow]Tool call requires confirmation:[/bold yellow]")
+        console.print(f"  {name}({arguments})")
+        answer = console.input("Proceed? [y/N] ").strip().lower()
+        if not answer.startswith("y"):
+            return "User cancelled the tool call"
+
+    fn = TOOL_FUNCTIONS.get(name)
+    if not fn:
+        return f"Unknown tool: {name}"
+
+    try:
+        return fn(**arguments)
+    except TypeError as e:
+        return f"Invalid arguments for {name}: {e}"
+    except Exception as e:
+        return f"Tool error ({name}): {e}"

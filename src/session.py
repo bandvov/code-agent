@@ -1,0 +1,66 @@
+from pathlib import Path
+import json
+from datetime import datetime
+from typing import Any
+
+SESSIONS_DIR = Path(".code-agent") / "sessions"
+
+
+def _ensure_sessions_dir() -> Path:
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    return SESSIONS_DIR
+
+
+def list_sessions() -> list[dict[str, Any]]:
+    """Return list of saved sessions with metadata."""
+    _ensure_sessions_dir()
+    sessions = []
+    for file in sorted(SESSIONS_DIR.glob("*.json"), reverse=True):
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+            sessions.append({
+                "name": file.stem,
+                "updated": data.get("updated", "unknown"),
+                "messages": len(data.get("messages", [])),
+                "model": data.get("model", "?"),
+            })
+        except Exception:
+            continue
+    return sessions
+
+
+def save_session(name: str, messages: list[dict], model: str) -> Path:
+    """Save messages to a session file."""
+    _ensure_sessions_dir()
+    path = SESSIONS_DIR / f"{name}.json"
+
+    # Don't save the system prompt content if it's huge; we rebuild it on load
+    # but keeping it is simpler and safer for now.
+    data = {
+        "name": name,
+        "model": model,
+        "updated": datetime.now().isoformat(timespec="seconds"),
+        "messages": messages,
+    }
+    path.write_text(json.dumps(
+        data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def load_session(name: str) -> dict[str, Any] | None:
+    """Load a session by name. Returns None if not found."""
+    path = SESSIONS_DIR / f"{name}.json"
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def delete_session(name: str) -> bool:
+    path = SESSIONS_DIR / f"{name}.json"
+    if path.is_file():
+        path.unlink()
+        return True
+    return False
