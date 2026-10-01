@@ -47,6 +47,11 @@ SYSTEM_PROMPT = """You are a careful coding agent running locally.
 - Never invent file contents — read them first.
 - Keep old_string in `search_replace` unique and exact.
 - Be concise in final answers.
+=== Git Isolation ===
+- When `use_worktree` is enabled or the user asks for isolation, 
+  start by calling `create_worktree`.
+- Do all subsequent work inside the returned worktree path.
+- At the end you can tell the user how to merge or discard the branch.
 """
 
 MAX_TOOL_RESULT_CHARS = 6000
@@ -272,6 +277,24 @@ class Agent:
             "content": recovery_message
         })
 
+    def _maybe_create_worktree(self) -> None:
+        if not self.config.use_worktree:
+            return
+
+        # Only do it once per session
+        if hasattr(self, "_worktree_created") and self._worktree_created:
+            return
+
+        from .tools import create_worktree
+        result = create_worktree()
+        console.print(f"[blue]{result}[/blue]")
+
+        self.messages.append({
+            "role": "user",
+            "content": f"Worktree isolation result:\n{result}\n\nWork inside this worktree from now on."
+        })
+        self._worktree_created = True
+
     # ---------- Main loop ----------
 
     def run(self, user_input: str) -> None:
@@ -311,6 +334,8 @@ class Agent:
 
         # ---- normal agent turn ----
         self.messages.append({"role": "user", "content": user_input})
+        self._maybe_create_worktree()
+        self._inject_repo_map_once()
         self._inject_smart_context(user_input)
         self._maybe_force_think(user_input)
 

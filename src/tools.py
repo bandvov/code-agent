@@ -1,4 +1,6 @@
+from datetime import datetime
 import re
+import shutil
 import subprocess
 from typing import Any
 from difflib import unified_diff
@@ -400,6 +402,68 @@ def detect_and_run_tests() -> str:
     # Last resort: try pytest anyway
     return run_shell("pytest -q")
 
+
+def create_worktree(branch_name: str | None = None) -> str:
+    """
+    Create an isolated git worktree + branch for the agent to work in.
+    Returns the path to the new worktree.
+    """
+    root = WORKSPACE
+
+    # Must be a git repo
+    if not (root / ".git").exists() and not (root / ".git").is_file():
+        return "Error: Current directory is not a git repository."
+
+    if branch_name is None:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        branch_name = f"agent/{timestamp}"
+
+    worktree_path = root / ".code-agent" / \
+        "worktrees" / branch_name.replace("/", "-")
+
+    if worktree_path.exists():
+        return f"Error: Worktree already exists at {worktree_path}"
+
+    worktree_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Create new branch + worktree
+    cmd = f'git worktree add -b "{branch_name}" "{worktree_path}"'
+    result = run_shell(cmd)
+
+    if "Error" in result or "fatal" in result.lower():
+        return f"Failed to create worktree:\n{result}"
+
+    return (
+        f"Created isolated worktree\n"
+        f"  Branch : {branch_name}\n"
+        f"  Path   : {worktree_path}\n\n"
+        f"All subsequent file operations should use this worktree path."
+    )
+
+
+def cleanup_worktree(branch_name: str) -> str:
+    """
+    Remove a previously created worktree and optionally delete the branch.
+    """
+    worktree_path = WORKSPACE / ".code-agent" / \
+        "worktrees" / branch_name.replace("/", "-")
+
+    # Remove worktree
+    result1 = run_shell(f'git worktree remove --force "{worktree_path}"')
+
+    # Try to delete the branch
+    result2 = run_shell(f'git branch -D "{branch_name}"')
+
+    # Cleanup folder if it still exists
+    if worktree_path.exists():
+        shutil.rmtree(worktree_path, ignore_errors=True)
+
+    return f"Cleanup result:\n{result1}\n{result2}"
+
+
+def list_worktrees() -> str:
+    return run_shell("git worktree list")
+
 # ---------- Tool registry ----------
 
 
@@ -416,6 +480,9 @@ TOOL_FUNCTIONS = {
     "apply_edits": apply_edits,
     "repo_map": repo_map,
     "run_tests": detect_and_run_tests,
+    "create_worktree": create_worktree,
+    "cleanup_worktree": cleanup_worktree,
+    "list_worktrees": list_worktrees,
 }
 
 # OpenAI / Ollama tool schema format
@@ -639,6 +706,47 @@ TOOLS_SCHEMA = [
                 "type": "object",
                 "properties": {},
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_worktree",
+            "description": (
+                "Create an isolated git worktree + branch for safe experimentation. "
+                "Use this before making significant changes if isolation is desired."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "branch_name": {
+                        "type": "string",
+                        "description": "Optional branch name (default: agent/YYYYMMDD-HHMMSS)"
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cleanup_worktree",
+            "description": "Remove a previously created agent worktree and its branch.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "branch_name": {"type": "string"}
+                },
+                "required": ["branch_name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_worktrees",
+            "description": "List all existing git worktrees.",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
 ]
