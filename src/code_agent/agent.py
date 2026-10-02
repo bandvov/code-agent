@@ -327,6 +327,27 @@ class Agent:
             f"(session: {self.session_tokens['total_tokens']})[/dim]"
         )
 
+    def _print_help(self) -> None:
+        help_text = """
+    [bold]Code Agent — available commands[/bold]
+
+    [cyan]/help[/cyan]               Show this help
+    [cyan]/clear[/cyan]              Reset conversation history
+    [cyan]/save [name][/cyan]        Save current session (default: "default")
+    [cyan]/load <name>[/cyan]        Load a saved session
+    [cyan]/sessions[/cyan]           List saved sessions
+    [cyan]/delete <name>[/cyan]      Delete a saved session
+    [cyan]/tokens[/cyan]             Show token usage for this session
+    [cyan]exit[/cyan] / [cyan]quit[/cyan]         Quit the agent
+
+    [bold]Tips[/bold]
+    • Be specific in your requests
+    • The agent may ask for confirmation before writing files or running commands
+    • Use [cyan]/clear[/cyan] when switching to a completely different task
+    • Sessions are stored in [dim].code-agent/sessions/[/dim]
+    """
+        console.print(help_text)
+
     # ---------- Main loop ----------
 
     def run(self, user_input: str) -> None:
@@ -370,6 +391,9 @@ class Agent:
                 f"completion: {t['completion_tokens']}, "
                 f"total: {t['total_tokens']}"
             )
+            return
+        if lower in {"/help"}:
+            self._print_help()
             return
 
         # ---- normal agent turn ----

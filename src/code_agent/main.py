@@ -27,8 +27,9 @@ def chat(
     config_path = find_config_file()
     console.print(f"Config: {config_path or 'defaults'}")
     console.print(
-        "Commands: [bold]/clear[/bold]  [bold]/save [name][/bold]  "
-        "[bold]/load <name>[/bold]  [bold]/sessions[/bold]  [bold]exit[/bold]\n"
+        "Commands: [bold]/help[/bold]  [bold]/clear[/bold]  "
+        "[bold]/save[/bold]  [bold]/load[/bold]  [bold]/sessions[/bold]  "
+        "[bold]/tokens[/bold]  [bold]exit[/bold]\n"
     )
 
     while True:
