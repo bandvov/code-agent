@@ -1,98 +1,161 @@
 from pathlib import Path
 import re
-from collections import defaultdict
+import json
+import hashlib
+from typing import Optional
+import ollama
 from .safety import WORKSPACE
-from .tools import CODE_EXTENSIONS  # we already defined this in tools.py
 
-# Words that are too common to be useful for ranking
-STOPWORDS = {
-    "the", "and", "for", "with", "this", "that", "from", "your", "have",
-    "what", "when", "where", "which", "how", "add", "make", "fix", "update",
-    "change", "please", "could", "would", "should", "file", "code", "function"
+# ----------------------------
+# Config
+# ----------------------------
+EMBED_MODEL = "nomic-embed-text"      # good default, pull with: ollama pull nomic-embed-text
+MAX_FILES_TO_EMBED = 120              # limit for speed
+MAX_CHARS_PER_FILE = 3000
+CACHE_DIR = WORKSPACE / ".code-agent" / "embeddings"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+CODE_EXTENSIONS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
+    ".c", ".cpp", ".h", ".hpp", ".rb", ".php", ".swift", ".kt",
+    ".cs", ".vue", ".svelte", ".md", ".toml", ".yaml", ".yml",
+    ".json", ".txt", ".cfg", ".ini"
 }
 
+IGNORE_DIRS = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv",
+    "dist", "build", ".next", "target", ".code-agent",
+    ".mypy_cache", ".ruff_cache", ".pytest_cache"
+}
 
-def _extract_keywords(text: str) -> set[str]:
-    words = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{2,}", text.lower())
-    return {w for w in words if w not in STOPWORDS and not w.isdigit()}
+# ----------------------------
+# Helpers
+# ----------------------------
 
+def _should_skip(path: Path) -> bool:
+    return any(part in IGNORE_DIRS for part in path.parts)
 
-def _score_file(path: Path, keywords: set[str]) -> float:
-    """Simple relevance score based on filename + content matches."""
-    if not path.is_file():
+def _file_hash(path: Path) -> str:
+    h = hashlib.md5()
+    h.update(str(path).encode())
+    h.update(str(path.stat().st_mtime).encode())
+    return h.hexdigest()
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = sum(x * x for x in a) ** 0.5
+    norm_b = sum(x * x for x in b) ** 0.5
+    if norm_a == 0 or norm_b == 0:
         return 0.0
+    return dot / (norm_a * norm_b)
 
-    score = 0.0
-    name = path.name.lower()
-    stem = path.stem.lower()
-
-    # Filename matches are very strong
-    for kw in keywords:
-        if kw in name or kw in stem:
-            score += 8.0
-        if kw in str(path).lower():
-            score += 2.0
-
-    # Content matches
+def _embed(text: str) -> list[float]:
+    """Get embedding from Ollama."""
+    text = text.replace("\n", " ").strip()
+    if not text:
+        return []
     try:
-        content = path.read_text(encoding="utf-8", errors="ignore")[:12000]
-        content_lower = content.lower()
-        for kw in keywords:
-            count = content_lower.count(kw)
-            if count:
-                score += min(count, 6) * 1.5
-    except Exception:
-        pass
-
-    # Prefer source files over others
-    if path.suffix.lower() in CODE_EXTENSIONS:
-        score += 1.5
-
-    return score
-
-
-def find_relevant_files(query: str, max_files: int = 6) -> list[Path]:
-    """
-    Return the most relevant files for a given query.
-    """
-    keywords = _extract_keywords(query)
-    if not keywords:
+        response = ollama.embeddings(model=EMBED_MODEL, prompt=text[:8000])
+        return response["embedding"]
+    except Exception as e:
+        print(f"[embed error] {e}")
         return []
 
-    candidates: list[tuple[float, Path]] = []
+def _load_cache(path: Path) -> Optional[dict]:
+    cache_file = CACHE_DIR / f"{_file_hash(path)}.json"
+    if cache_file.exists():
+        try:
+            return json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    return None
 
+def _save_cache(path: Path, embedding: list[float], preview: str) -> None:
+    cache_file = CACHE_DIR / f"{_file_hash(path)}.json"
+    data = {
+        "path": str(path.relative_to(WORKSPACE)),
+        "embedding": embedding,
+        "preview": preview[:500],
+    }
+    cache_file.write_text(json.dumps(data), encoding="utf-8")
+
+# ----------------------------
+# Main functions
+# ----------------------------
+
+def build_or_update_index(max_files: int = MAX_FILES_TO_EMBED) -> int:
+    """
+    Embed files in the repo (with caching).
+    Returns number of files indexed.
+    """
+    indexed = 0
     for path in WORKSPACE.rglob("*"):
-        if not path.is_file():
+        if indexed >= max_files:
+            break
+        if not path.is_file() or _should_skip(path):
             continue
-        # Skip common noise
-        if any(part in path.parts for part in {
-            ".git", "node_modules", "__pycache__", ".venv", "venv",
-            "dist", "build", ".next", "target", ".code-agent"
-        }):
-            continue
-        if path.suffix.lower() not in CODE_EXTENSIONS and path.suffix.lower() not in {
-            ".md", ".toml", ".yaml", ".yml", ".json", ".txt", ".cfg", ".ini"
-        }:
+        if path.suffix.lower() not in CODE_EXTENSIONS:
             continue
 
-        score = _score_file(path, keywords)
-        if score > 2.0:  # threshold
-            candidates.append((score, path))
+        # Check cache
+        cached = _load_cache(path)
+        if cached:
+            indexed += 1
+            continue
 
-    # Sort by score descending
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    return [p for _, p in candidates[:max_files]]
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore")
+            if not content.strip():
+                continue
+            preview = content[:MAX_CHARS_PER_FILE]
+            emb = _embed(preview)
+            if emb:
+                _save_cache(path, emb, preview)
+                indexed += 1
+        except Exception:
+            continue
 
+    return indexed
 
-def pack_context(query: str, max_files: int = 5, max_chars_per_file: int = 3500) -> str:
+def find_relevant_files_embedding(query: str, max_files: int = 6) -> list[Path]:
     """
-    Build a context block containing the most relevant files.
+    Find most relevant files using embedding similarity.
     """
-    files = find_relevant_files(query, max_files=max_files)
+    query_emb = _embed(query)
+    if not query_emb:
+        return []
+
+    scored: list[tuple[float, Path]] = []
+
+    for cache_file in CACHE_DIR.glob("*.json"):
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+            path = WORKSPACE / data["path"]
+            if not path.exists():
+                continue
+            emb = data["embedding"]
+            score = _cosine_similarity(query_emb, emb)
+            scored.append((score, path))
+        except Exception:
+            continue
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [p for score, p in scored[:max_files] if score > 0.25]  # threshold
+
+def pack_context_embedding(query: str, max_files: int = 5, max_chars_per_file: int = 3500) -> str:
+    """
+    Build context block using embedding similarity.
+    Falls back to empty string if nothing found.
+    """
+    # Make sure we have an index
+    if not any(CACHE_DIR.glob("*.json")):
+        build_or_update_index()
+
+    files = find_relevant_files_embedding(query, max_files=max_files)
     if not files:
         return ""
 
-    parts = ["=== Relevant files automatically selected for this request ==="]
+    parts = ["=== Relevant files (embedding similarity) ==="]
 
     for path in files:
         try:

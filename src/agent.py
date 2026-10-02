@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
 
-from src.context import pack_context
+from .context import pack_context_embedding, build_or_update_index
 
 from .llm import LLM
 from .tools import TOOLS_SCHEMA, execute_tool
@@ -96,6 +96,15 @@ class Agent:
         self.messages: list[dict] = [
             {"role": "system", "content": system}
         ]
+        try:
+            from .context import build_or_update_index
+            n = build_or_update_index()
+            if n:
+                console.print(f"[dim]Indexed {n} files for embedding search[/dim]")
+
+
+        except Exception:
+            pass
 
     # ---------- Session helpers ----------
 
@@ -183,27 +192,21 @@ class Agent:
             pass
 
     def _inject_smart_context(self, user_input: str) -> None:
-        """
-        Automatically add relevant files to the conversation
-        for non-trivial requests.
-        """
-        # Skip very short / trivial commands
+        """Inject relevant files using embeddings."""
         if len(user_input.split()) < 4:
             return
 
-        context_block = pack_context(user_input, max_files=5)
+        context_block = pack_context_embedding(user_input, max_files=5)
         if not context_block:
             return
 
-        # Inject as a user message so the model sees it
         self.messages.append({
             "role": "user",
             "content": context_block
         })
-        # Optional: small acknowledgement so the roles stay balanced
         self.messages.append({
             "role": "assistant",
-            "content": "I have loaded the most relevant files for this request."
+            "content": "I have loaded the most semantically relevant files for this request."
         })
 
     def _maybe_suggest_tests(self, tool_name: str) -> None:
@@ -309,7 +312,6 @@ class Agent:
         self.session_tokens["prompt_tokens"] += usage["prompt_tokens"]
         self.session_tokens["completion_tokens"] += usage["completion_tokens"]
         self.session_tokens["total_tokens"] += usage["total_tokens"]
-
 
     def _print_usage(self) -> None:
         """Print usage of the last call + session total."""

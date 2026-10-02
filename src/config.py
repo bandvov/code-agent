@@ -14,7 +14,7 @@ class AgentConfig(BaseModel):
     workspace: str | None = None  # relative path, optional
     auto_test: bool = True
     use_worktree: bool = False  # whether to use git worktree isolation
-
+    embed_model: str = "nomic-embed-text"
 
 def find_config_file(start: Path | None = None) -> Path | None:
     """Walk up from start (or cwd) looking for .code-agent.yaml"""
