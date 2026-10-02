@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
 
-from .context import pack_context_embedding, build_or_update_index
+from .context import pack_context_embedding
 
 from .llm import LLM
 from .tools import TOOLS_SCHEMA, execute_tool

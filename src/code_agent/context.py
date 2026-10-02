@@ -1,5 +1,4 @@
 from pathlib import Path
-import re
 import json
 import hashlib
 from typing import Optional

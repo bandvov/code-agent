@@ -9,9 +9,6 @@ description = "Local-first AI coding agent powered by Ollama"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-authors = [
-    { name = "Your Name", email = "you@example.com" }
-]
 dependencies = [
     "ollama>=0.4.0",
     "typer[all]>=0.12.0",
@@ -22,10 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-code-agent = "main:app"
+code-agent = "code_agent.main:app"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src" = "src"
+packages = ["src/code_agent"]
