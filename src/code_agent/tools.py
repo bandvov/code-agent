@@ -282,13 +282,6 @@ def apply_edits(edits: list[dict], dry_run: bool = True) -> str:
 
 
 def repo_map(max_depth: int = 3, max_files: int = 80) -> str:
-    """
-    Generate a compact map of the repository.
-    Shows:
-    - Important files (entry points, configs)
-    - A pruned directory tree
-    - Simple stats
-    """
     root = WORKSPACE
     important = []
     tree_lines = []
@@ -299,76 +292,66 @@ def repo_map(max_depth: int = 3, max_files: int = 80) -> str:
         ignored_dirs = {
             ".git", ".svn", "node_modules", "__pycache__", ".venv", "venv",
             "dist", "build", ".next", ".nuxt", "target", "vendor",
-            ".mypy_cache", ".ruff_cache", ".pytest_cache", "coverage"
+            ".mypy_cache", ".ruff_cache", ".pytest_cache", "coverage",
+            ".code-agent",   # ← important
         }
         return any(part in ignored_dirs for part in path.parts)
 
-    # Walk the tree
+    IMPORTANT_NAMES = {
+        "main.py", "app.py", "index.js", "index.ts", "main.go", "main.rs",
+        "manage.py", "wsgi.py", "asgi.py", "server.js", "app.js",
+        "package.json", "pyproject.toml", "requirements.txt", "Cargo.toml",
+        "go.mod", "pom.xml", "build.gradle", "Makefile", "Dockerfile",
+        "README.md", "readme.md", ".env.example", "tsconfig.json",
+        "setup.py", "setup.cfg", "composer.json",
+    }
+
     for dirpath, dirnames, filenames in os.walk(root):
         current = Path(dirpath)
-
-        # Prune ignored directories in-place
         dirnames[:] = [d for d in dirnames if not is_ignored(current / d)]
 
         rel_dir = current.relative_to(root)
         depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
-
         if depth > max_depth:
             dirnames.clear()
             continue
 
-        # Directory header
         indent = "  " * depth
-        if depth == 0:
-            tree_lines.append(f"{root.name}/")
-        else:
-            tree_lines.append(f"{indent}{current.name}/")
+        tree_lines.append(f"{root.name}/" if depth ==
+                          0 else f"{indent}{current.name}/")
 
         for name in sorted(filenames):
             total_files += 1
             file_path = current / name
-            rel_path = file_path.relative_to(root)
-
             if is_ignored(file_path):
                 continue
 
-            suffix = file_path.suffix.lower()
-            if suffix in CODE_EXTENSIONS:
+            if file_path.suffix.lower() in CODE_EXTENSIONS:
                 code_files += 1
 
-            # Collect important files
-            if name in IMPORTANT_NAMES or name.endswith((".toml", ".yaml", ".yml", ".json", ".ini", ".cfg")):
-                important.append(str(rel_path))
+            # Only real project important files — NOT every .json
+            if name in IMPORTANT_NAMES:
+                important.append(str(file_path.relative_to(root)))
 
-            # Add to tree (with limit)
             if len(tree_lines) < max_files:
                 tree_lines.append(f"{indent}  {name}")
 
-    # Build final report
-    lines = []
-    lines.append("=== REPO MAP ===")
-    lines.append(f"Root: {root}")
-    lines.append(
-        f"Total files scanned: {total_files}  |  Code files: {code_files}")
-    lines.append("")
+    lines = [
+        "=== REPO MAP ===",
+        f"Root: {root}",
+        f"Total files scanned: {total_files}  |  Code files: {code_files}",
+        "",
+    ]
 
     if important:
         lines.append("--- Important files ---")
-        for f in sorted(set(important))[:40]:
+        for f in sorted(set(important))[:30]:
             lines.append(f"  {f}")
         lines.append("")
 
     lines.append("--- Directory tree (pruned) ---")
     lines.extend(tree_lines[:max_files])
-    if len(tree_lines) > max_files:
-        lines.append(
-            f"  ... (truncated, {len(tree_lines) - max_files} more entries)")
-
-    lines.append("")
-    lines.append(
-        "Tip: Use read_file / search_code on the important files above to understand the project.")
     return "\n".join(lines)
-
 
 def detect_and_run_tests() -> str:
     """

@@ -12,7 +12,7 @@ from .llm import LLM
 from .tools import TOOLS_SCHEMA, execute_tool
 from .config import AgentConfig, load_config
 from .safety import set_workspace
-from .session import save_session, load_session, list_sessions, delete_session
+from .session import _to_serializable, save_session, load_session, list_sessions, delete_session
 
 console = Console()
 
@@ -436,12 +436,15 @@ class Agent:
             console.print()          # newline after streaming finishes
 
             # Build the final assistant message
-            assistant_msg: dict[str, Any] = {"role": "assistant"}
-            if full_content:
-                assistant_msg["content"] = full_content
-            if tool_calls:
-                assistant_msg["tool_calls"] = tool_calls
+            assistant_msg = _to_serializable({
+                "role": "assistant",
+                "content": full_content or None,
+                "tool_calls": tool_calls or None,
+            })
 
+
+            # remove None values
+            assistant_msg = {k: v for k, v in assistant_msg.items() if v is not None}
             self.messages.append(assistant_msg)
 
             # ---------- TOOL EXECUTION ----------

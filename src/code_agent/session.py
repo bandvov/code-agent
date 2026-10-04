@@ -11,8 +11,34 @@ def _ensure_sessions_dir() -> Path:
     return SESSIONS_DIR
 
 
+def _to_serializable(obj: Any) -> Any:
+    """Convert Ollama / pydantic objects into plain JSON-serializable data."""
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+
+    if isinstance(obj, dict):
+        return {k: _to_serializable(v) for k, v in obj.items()}
+
+    if isinstance(obj, (list, tuple)):
+        return [_to_serializable(item) for item in obj]
+
+    # Pydantic v2
+    if hasattr(obj, "model_dump"):
+        return _to_serializable(obj.model_dump())
+
+    # Pydantic v1
+    if hasattr(obj, "dict"):
+        return _to_serializable(obj.dict())
+
+    # Objects with __dict__
+    if hasattr(obj, "__dict__"):
+        return _to_serializable(vars(obj))
+
+    # Fallback: string representation
+    return str(obj)
+
+
 def list_sessions() -> list[dict[str, Any]]:
-    """Return list of saved sessions with metadata."""
     _ensure_sessions_dir()
     sessions = []
     for file in sorted(SESSIONS_DIR.glob("*.json"), reverse=True):
@@ -30,25 +56,25 @@ def list_sessions() -> list[dict[str, Any]]:
 
 
 def save_session(name: str, messages: list[dict], model: str) -> Path:
-    """Save messages to a session file."""
+    """Save messages to a session file (safe for Ollama tool_calls objects)."""
     _ensure_sessions_dir()
     path = SESSIONS_DIR / f"{name}.json"
 
-    # Don't save the system prompt content if it's huge; we rebuild it on load
-    # but keeping it is simpler and safer for now.
     data = {
         "name": name,
         "model": model,
         "updated": datetime.now().isoformat(timespec="seconds"),
-        "messages": messages,
+        "messages": _to_serializable(messages),
     }
-    path.write_text(json.dumps(
-        data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    path.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
     return path
 
 
 def load_session(name: str) -> dict[str, Any] | None:
-    """Load a session by name. Returns None if not found."""
     path = SESSIONS_DIR / f"{name}.json"
     if not path.is_file():
         return None
