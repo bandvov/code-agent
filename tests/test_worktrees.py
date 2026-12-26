@@ -1,4 +1,5 @@
 from code_agent import safety, tools
+from code_agent import context
 
 
 def _init_git_repo(path):
@@ -40,3 +41,24 @@ def test_cleanup_restores_original_workspace(workspace):
     tools.cleanup_worktree("test/restore")
 
     assert safety.WORKSPACE == workspace.resolve()
+
+
+def test_embedding_cache_follows_workspace_changes(workspace, tmp_path, monkeypatch):
+    first = workspace / "first.py"
+    first.write_text("first workspace", encoding="utf-8")
+    second = tmp_path / "second"
+    second.mkdir()
+    (second / "second.py").write_text("second workspace", encoding="utf-8")
+
+    monkeypatch.setattr(context, "_embed", lambda text: [1.0, 0.0])
+
+    safety.set_workspace(workspace)
+    assert context.build_or_update_index() >= 1
+    assert context._cache_dir() == workspace / ".code-agent" / "embeddings"
+
+    safety.set_workspace(second)
+    assert context.build_or_update_index() >= 1
+    assert context._cache_dir() == second / ".code-agent" / "embeddings"
+
+    relevant = context.find_relevant_files_embedding("second", max_files=6)
+    assert second / "second.py" in relevant

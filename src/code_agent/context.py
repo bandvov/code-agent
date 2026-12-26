@@ -3,7 +3,7 @@ import json
 import hashlib
 from typing import Optional
 import ollama
-from .safety import WORKSPACE
+from . import safety
 
 # ----------------------------
 # Config
@@ -11,8 +11,13 @@ from .safety import WORKSPACE
 EMBED_MODEL = "nomic-embed-text"      # good default, pull with: ollama pull nomic-embed-text
 MAX_FILES_TO_EMBED = 120              # limit for speed
 MAX_CHARS_PER_FILE = 3000
-CACHE_DIR = WORKSPACE / ".code-agent" / "embeddings"
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
+def _cache_dir() -> Path:
+    cache_dir = safety.WORKSPACE / ".code-agent" / "embeddings"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+CACHE_DIR = _cache_dir()
 
 CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
@@ -61,7 +66,7 @@ def _embed(text: str) -> list[float]:
         return []
 
 def _load_cache(path: Path) -> Optional[dict]:
-    cache_file = CACHE_DIR / f"{_file_hash(path)}.json"
+    cache_file = _cache_dir() / f"{_file_hash(path)}.json"
     if cache_file.exists():
         try:
             return json.loads(cache_file.read_text(encoding="utf-8"))
@@ -70,9 +75,10 @@ def _load_cache(path: Path) -> Optional[dict]:
     return None
 
 def _save_cache(path: Path, embedding: list[float], preview: str) -> None:
-    cache_file = CACHE_DIR / f"{_file_hash(path)}.json"
+    cache_dir = _cache_dir()
+    cache_file = cache_dir / f"{_file_hash(path)}.json"
     data = {
-        "path": str(path.relative_to(WORKSPACE)),
+        "path": str(path.relative_to(safety.WORKSPACE)),
         "embedding": embedding,
         "preview": preview[:500],
     }
@@ -88,7 +94,7 @@ def build_or_update_index(max_files: int = MAX_FILES_TO_EMBED) -> int:
     Returns number of files indexed.
     """
     indexed = 0
-    for path in WORKSPACE.rglob("*"):
+    for path in safety.WORKSPACE.rglob("*"):
         if indexed >= max_files:
             break
         if not path.is_file() or _should_skip(path):
@@ -126,10 +132,10 @@ def find_relevant_files_embedding(query: str, max_files: int = 6) -> list[Path]:
 
     scored: list[tuple[float, Path]] = []
 
-    for cache_file in CACHE_DIR.glob("*.json"):
+    for cache_file in _cache_dir().glob("*.json"):
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
-            path = WORKSPACE / data["path"]
+            path = safety.WORKSPACE / data["path"]
             if not path.exists():
                 continue
             emb = data["embedding"]
@@ -147,7 +153,7 @@ def pack_context_embedding(query: str, max_files: int = 5, max_chars_per_file: i
     Falls back to empty string if nothing found.
     """
     # Make sure we have an index
-    if not any(CACHE_DIR.glob("*.json")):
+    if not any(_cache_dir().glob("*.json")):
         build_or_update_index()
 
     files = find_relevant_files_embedding(query, max_files=max_files)
@@ -158,7 +164,7 @@ def pack_context_embedding(query: str, max_files: int = 5, max_chars_per_file: i
 
     for path in files:
         try:
-            rel = path.relative_to(WORKSPACE)
+            rel = path.relative_to(safety.WORKSPACE)
             content = path.read_text(encoding="utf-8", errors="ignore")
             if len(content) > max_chars_per_file:
                 content = content[:max_chars_per_file] + "\n\n...[truncated]"
