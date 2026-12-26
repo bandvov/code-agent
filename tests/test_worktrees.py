@@ -43,6 +43,24 @@ def test_cleanup_restores_original_workspace(workspace):
     assert safety.WORKSPACE == workspace.resolve()
 
 
+def test_create_worktree_rejects_invalid_branch_names(workspace):
+    _init_git_repo(workspace)
+
+    for branch_name in ("", "../escape", "bad name", "-leading", "bad..name"):
+        result = tools.create_worktree(branch_name)
+        assert result.startswith("Error:")
+
+
+def test_cleanup_uses_active_branch_without_shell_injection(workspace):
+    _init_git_repo(workspace)
+    assert tools.create_worktree("safe/branch").startswith("Created")
+
+    result = tools.cleanup_worktree("safe/branch")
+
+    assert "Cleanup result:" in result
+    assert tools.active_worktree() == "No active agent worktree."
+
+
 def test_embedding_cache_follows_workspace_changes(workspace, tmp_path, monkeypatch):
     first = workspace / "first.py"
     first.write_text("first workspace", encoding="utf-8")

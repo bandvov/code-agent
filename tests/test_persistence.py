@@ -1,4 +1,4 @@
-from code_agent import memory, session
+from code_agent import memory, safety, session
 
 
 def test_save_load_list_delete_session(workspace, monkeypatch):
@@ -53,3 +53,23 @@ def test_clear_memories(workspace, monkeypatch):
     memory.clear_memories()
 
     assert memory.load_memories() == []
+
+
+def test_sessions_and_memories_follow_workspace(workspace, tmp_path, monkeypatch):
+    safety.set_workspace(workspace)
+    session.save_session("workspace-a", [{"role": "user", "content": "a"}], "model")
+    memory.save_memory("memory-a", limit=10)
+
+    second = tmp_path / "workspace-b"
+    second.mkdir()
+    safety.set_workspace(second)
+
+    assert session.load_session("workspace-a") is None
+    assert memory.load_memories() == []
+
+    session.save_session("workspace-b", [{"role": "user", "content": "b"}], "model")
+    memory.save_memory("memory-b", limit=10)
+
+    assert (workspace / ".code-agent" / "sessions" / "workspace-a.json").is_file()
+    assert (second / ".code-agent" / "sessions" / "workspace-b.json").is_file()
+    assert memory.load_memories()[0]["content"] == "memory-b"

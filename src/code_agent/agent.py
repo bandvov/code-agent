@@ -408,6 +408,9 @@ class Agent:
     [cyan]/memory[/cyan]             List saved memories
     [cyan]/forget <id/text>[/cyan]  Delete a saved memory
     [cyan]/forget-all[/cyan]         Clear all long-term memory
+    [cyan]/worktree [branch][/cyan] Create an isolated worktree
+    [cyan]/cleanup-worktree [branch][/cyan] Remove an isolated worktree
+    [cyan]/worktrees[/cyan]          List git worktrees
     [cyan]exit[/cyan] / [cyan]quit[/cyan]         Quit the agent
 
     [bold]Tips[/bold]
@@ -488,6 +491,32 @@ class Agent:
             return
         if lower in {"/help"}:
             self._print_help()
+            return
+        if lower.startswith("/worktree"):
+            parts = cmd.split(maxsplit=1)
+            branch_name = parts[1].strip() if len(parts) > 1 else None
+            from .tools import create_worktree
+
+            console.print(f"[blue]{create_worktree(branch_name)}[/blue]")
+            return
+        if lower.startswith("/cleanup-worktree"):
+            parts = cmd.split(maxsplit=1)
+            from .tools import cleanup_worktree, get_active_branch
+
+            branch_name = (
+                parts[1].strip()
+                if len(parts) > 1
+                else get_active_branch()
+            )
+            if not branch_name:
+                console.print("[yellow]No active agent worktree to clean up[/yellow]")
+                return
+            console.print(f"[blue]{cleanup_worktree(branch_name)}[/blue]")
+            return
+        if lower in {"/worktrees"}:
+            from .tools import list_worktrees
+
+            console.print(f"[blue]{list_worktrees()}[/blue]")
             return
 
         # ---- normal agent turn ----

@@ -23,6 +23,7 @@ console = Console()
 
 _ORIGINAL_WORKSPACE: Path | None = None
 _ACTIVE_WORKTREE: Path | None = None
+_ACTIVE_BRANCH: str | None = None
 
 # Extensions we consider "source code"
 CODE_EXTENSIONS = {
@@ -478,14 +479,51 @@ def detect_test_command() -> str | None:
     return None
 
 
+def _validate_branch_name(branch_name: str) -> str | None:
+    if not branch_name or len(branch_name) > 200:
+        return "Branch name is required and must be 200 characters or fewer."
+    if branch_name.startswith("-") or branch_name.startswith("/") or branch_name.endswith("/"):
+        return "Invalid branch name."
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/@-]*", branch_name):
+        return "Branch name may contain only letters, numbers, '.', '_', '/', '-' and '@'."
+    if ".." in branch_name or "//" in branch_name or "@{" in branch_name:
+        return "Invalid branch name."
+    return None
+
+
+def _run_git(arguments: list[str], cwd: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", *arguments],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return "Error: git command timed out (30s)"
+    except Exception as exc:
+        return f"Error: {exc}"
+
+    output = result.stdout
+    if result.stderr:
+        output += "\n" + result.stderr
+    if result.returncode != 0:
+        output += f"\n[exit code {result.returncode}]"
+    return output.strip() or "(no output)"
+
+
 def create_worktree(branch_name: str | None = None) -> str:
     """
     Create an isolated git worktree + branch for the agent to work in.
     Returns the path to the new worktree.
     """
-    global _ORIGINAL_WORKSPACE, _ACTIVE_WORKTREE
+    global _ORIGINAL_WORKSPACE, _ACTIVE_WORKTREE, _ACTIVE_BRANCH
 
     root = safety_module.WORKSPACE
+
+    if _ACTIVE_WORKTREE is not None:
+        return f"Error: Worktree already active at {_ACTIVE_WORKTREE}"
 
     # Must be a git repo
     if not (root / ".git").exists() and not (root / ".git").is_file():
@@ -494,6 +532,12 @@ def create_worktree(branch_name: str | None = None) -> str:
     if branch_name is None:
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         branch_name = f"agent/{timestamp}"
+    else:
+        branch_error = _validate_branch_name(branch_name)
+        if branch_error:
+            return f"Error: {branch_error}"
+        if _ACTIVE_BRANCH is not None and branch_name != _ACTIVE_BRANCH:
+            return f"Error: Active worktree belongs to branch '{_ACTIVE_BRANCH}', not '{branch_name}'"
 
     worktree_path = root / ".code-agent" / \
         "worktrees" / branch_name.replace("/", "-")
@@ -503,15 +547,18 @@ def create_worktree(branch_name: str | None = None) -> str:
 
     worktree_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Create new branch + worktree
-    cmd = f'git worktree add -b "{branch_name}" "{worktree_path}"'
-    result = run_shell(cmd)
+    # Create new branch + worktree without shell interpolation.
+    result = _run_git(
+        ["worktree", "add", "-b", branch_name, str(worktree_path)],
+        root,
+    )
 
-    if "Error" in result or "fatal" in result.lower():
+    if "[exit code" in result or "fatal" in result.lower():
         return f"Failed to create worktree:\n{result}"
 
     _ORIGINAL_WORKSPACE = root
     _ACTIVE_WORKTREE = worktree_path
+    _ACTIVE_BRANCH = branch_name
     safety_module.set_workspace(worktree_path)
 
     return (
@@ -526,21 +573,29 @@ def cleanup_worktree(branch_name: str) -> str:
     """
     Remove a previously created worktree and optionally delete the branch.
     """
-    global _ORIGINAL_WORKSPACE, _ACTIVE_WORKTREE
+    global _ORIGINAL_WORKSPACE, _ACTIVE_WORKTREE, _ACTIVE_BRANCH
 
-    worktree_path = (
-        _ACTIVE_WORKTREE
-        or safety_module.WORKSPACE / ".code-agent" / "worktrees"
-        / branch_name.replace("/", "-")
-    )
+    branch_error = _validate_branch_name(branch_name)
+    if branch_error:
+        return f"Error: {branch_error}"
+
+    worktree_path = _ACTIVE_WORKTREE
+    if worktree_path is None:
+        worktree_path = (
+            safety_module.WORKSPACE / ".code-agent" / "worktrees"
+            / branch_name.replace("/", "-")
+        )
     original_workspace = _ORIGINAL_WORKSPACE or safety_module.WORKSPACE
     safety_module.set_workspace(original_workspace)
 
-    # Remove worktree
-    result1 = run_shell(f'git worktree remove --force "{worktree_path}"')
-
-    # Try to delete the branch
-    result2 = run_shell(f'git branch -D "{branch_name}"')
+    result1 = _run_git(
+        ["worktree", "remove", "--force", str(worktree_path)],
+        original_workspace,
+    )
+    result2 = _run_git(
+        ["branch", "-D", branch_name],
+        original_workspace,
+    )
 
     # Cleanup folder if it still exists
     if worktree_path.exists():
@@ -548,12 +603,27 @@ def cleanup_worktree(branch_name: str) -> str:
 
     _ORIGINAL_WORKSPACE = None
     _ACTIVE_WORKTREE = None
+    _ACTIVE_BRANCH = None
 
     return f"Cleanup result:\n{result1}\n{result2}"
 
 
 def list_worktrees() -> str:
-    return run_shell("git worktree list")
+    return _run_git(["worktree", "list"], safety_module.WORKSPACE)
+
+
+def active_worktree() -> str:
+    if _ACTIVE_WORKTREE is None:
+        return "No active agent worktree."
+    return (
+        f"Active worktree:\n"
+        f"  Branch : {_ACTIVE_BRANCH}\n"
+        f"  Path   : {_ACTIVE_WORKTREE}"
+    )
+
+
+def get_active_branch() -> str | None:
+    return _ACTIVE_BRANCH
 
 # ---------- Tool registry ----------
 
@@ -574,6 +644,7 @@ TOOL_FUNCTIONS = {
     "create_worktree": create_worktree,
     "cleanup_worktree": cleanup_worktree,
     "list_worktrees": list_worktrees,
+    "active_worktree": active_worktree,
     "remember": remember,
     "recall": recall,
     "forget": forget,
@@ -840,6 +911,14 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "list_worktrees",
             "description": "List all existing git worktrees.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "active_worktree",
+            "description": "Show the currently active agent worktree and branch.",
             "parameters": {"type": "object", "properties": {}},
         },
     },

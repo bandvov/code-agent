@@ -18,6 +18,9 @@ SLASH_COMMANDS = [
     "/memories",
     "/forget",
     "/forget-all",
+    "/worktree",
+    "/cleanup-worktree",
+    "/worktrees",
     "exit",
     "quit",
 ]

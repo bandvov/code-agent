@@ -2,22 +2,29 @@ import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from . import safety
 
 
 MEMORY_FILE = Path(".code-agent") / "memory.json"
 
 
+def _memory_file() -> Path:
+    return safety.WORKSPACE / ".code-agent" / "memory.json"
+
+
 def _ensure_memory_dir() -> Path:
-    MEMORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    return MEMORY_FILE
+    memory_file = _memory_file()
+    memory_file.parent.mkdir(parents=True, exist_ok=True)
+    return memory_file
 
 
 def load_memories() -> list[dict[str, Any]]:
-    if not MEMORY_FILE.is_file():
+    memory_file = _memory_file()
+    if not memory_file.is_file():
         return []
 
     try:
-        data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+        data = json.loads(memory_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return []
 
@@ -61,7 +68,7 @@ def save_memory(content: str, limit: int = 100) -> dict[str, Any] | None:
         memories = memories[-limit:]
 
     _ensure_memory_dir()
-    MEMORY_FILE.write_text(
+    _memory_file().write_text(
         json.dumps({"memories": memories}, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
@@ -94,7 +101,7 @@ def delete_memory(reference: str | int) -> bool:
 
     if removed:
         _ensure_memory_dir()
-        MEMORY_FILE.write_text(
+        _memory_file().write_text(
             json.dumps({"memories": remaining}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
@@ -107,7 +114,7 @@ def forget_memory(reference: str | int) -> bool:
 
 def clear_memories() -> None:
     _ensure_memory_dir()
-    MEMORY_FILE.write_text(
+    _memory_file().write_text(
         json.dumps({"memories": []}, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )

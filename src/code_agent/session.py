@@ -2,13 +2,24 @@ from pathlib import Path
 import json
 from datetime import datetime
 from typing import Any
+import re
+from . import safety
 
 SESSIONS_DIR = Path(".code-agent") / "sessions"
 
 
+def _sessions_dir() -> Path:
+    return safety.WORKSPACE / ".code-agent" / "sessions"
+
+
 def _ensure_sessions_dir() -> Path:
-    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    return SESSIONS_DIR
+    sessions_dir = _sessions_dir()
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    return sessions_dir
+
+
+def _valid_session_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name))
 
 
 def _to_serializable(obj: Any) -> Any:
@@ -39,9 +50,9 @@ def _to_serializable(obj: Any) -> Any:
 
 
 def list_sessions() -> list[dict[str, Any]]:
-    _ensure_sessions_dir()
+    sessions_dir = _ensure_sessions_dir()
     sessions = []
-    for file in sorted(SESSIONS_DIR.glob("*.json"), reverse=True):
+    for file in sorted(sessions_dir.glob("*.json"), reverse=True):
         try:
             data = json.loads(file.read_text(encoding="utf-8"))
             sessions.append({
@@ -57,8 +68,10 @@ def list_sessions() -> list[dict[str, Any]]:
 
 def save_session(name: str, messages: list[dict], model: str) -> Path:
     """Save messages to a session file (safe for Ollama tool_calls objects)."""
-    _ensure_sessions_dir()
-    path = SESSIONS_DIR / f"{name}.json"
+    if not _valid_session_name(name):
+        raise ValueError("Invalid session name")
+    sessions_dir = _ensure_sessions_dir()
+    path = sessions_dir / f"{name}.json"
 
     data = {
         "name": name,
@@ -75,7 +88,9 @@ def save_session(name: str, messages: list[dict], model: str) -> Path:
 
 
 def load_session(name: str) -> dict[str, Any] | None:
-    path = SESSIONS_DIR / f"{name}.json"
+    if not _valid_session_name(name):
+        return None
+    path = _sessions_dir() / f"{name}.json"
     if not path.is_file():
         return None
     try:
@@ -85,7 +100,9 @@ def load_session(name: str) -> dict[str, Any] | None:
 
 
 def delete_session(name: str) -> bool:
-    path = SESSIONS_DIR / f"{name}.json"
+    if not _valid_session_name(name):
+        return False
+    path = _sessions_dir() / f"{name}.json"
     if path.is_file():
         path.unlink()
         return True
