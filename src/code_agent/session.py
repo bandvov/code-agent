@@ -3,7 +3,10 @@ import json
 from datetime import datetime
 from typing import Any
 import re
+import logging
 from . import safety
+
+logger = logging.getLogger(__name__)
 
 def _sessions_dir() -> Path:
     return safety.DATA_WORKSPACE / ".code-agent" / "sessions"
@@ -58,7 +61,8 @@ def list_sessions() -> list[dict[str, Any]]:
                 "messages": len(data.get("messages", [])),
                 "model": data.get("model", "?"),
             })
-        except Exception:
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("Skipping unreadable session %s: %s", file, exc)
             continue
     return sessions
 
@@ -94,7 +98,8 @@ def load_session(name: str) -> dict[str, Any] | None:
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning("Could not load session %s: %s", path, exc)
         return None
 
 

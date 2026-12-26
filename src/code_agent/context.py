@@ -1,9 +1,12 @@
 from pathlib import Path
 import json
 import hashlib
+import logging
 from typing import Optional
 import ollama
 from . import safety
+
+logger = logging.getLogger(__name__)
 
 # ----------------------------
 # Config
@@ -71,8 +74,8 @@ def _embed(text: str) -> list[float]:
     try:
         response = ollama.embeddings(model=EMBED_MODEL, prompt=text[:8000])
         return response["embedding"]
-    except Exception as e:
-        print(f"[embed error] {e}")
+    except Exception as exc:
+        logger.warning("Embedding request failed for model %s: %s", EMBED_MODEL, exc)
         return []
 
 def _load_cache(path: Path) -> Optional[dict]:
@@ -85,7 +88,8 @@ def _load_cache(path: Path) -> Optional[dict]:
             if data.get("path") != str(path.relative_to(safety.WORKSPACE)):
                 return None
             return data
-        except Exception:
+        except (json.JSONDecodeError, OSError, TypeError, ValueError) as exc:
+            logger.warning("Ignoring invalid embedding cache %s: %s", cache_file, exc)
             return None
     return None
 
@@ -181,7 +185,8 @@ def build_or_update_index(max_files: int = MAX_FILES_TO_EMBED) -> int:
             if emb:
                 _save_cache(path, emb, preview)
                 indexed += 1
-        except Exception:
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Could not read file for embedding %s: %s", path, exc)
             continue
 
     return indexed
@@ -206,7 +211,8 @@ def find_relevant_files_embedding(query: str, max_files: int = 6) -> list[Path]:
             emb = data["embedding"]
             score = _cosine_similarity(query_emb, emb)
             scored.append((score, path))
-        except Exception:
+        except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Ignoring invalid embedding entry %s: %s", cache_file, exc)
             continue
 
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -234,7 +240,8 @@ def pack_context_embedding(query: str, max_files: int = 5, max_chars_per_file: i
             if len(content) > max_chars_per_file:
                 content = content[:max_chars_per_file] + "\n\n...[truncated]"
             parts.append(f"\n--- {rel} ---\n{content}")
-        except Exception:
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Could not build embedding context for %s: %s", path, exc)
             continue
 
     parts.append("\n=== End of automatic context ===")

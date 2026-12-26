@@ -1,8 +1,11 @@
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from . import safety
+
+logger = logging.getLogger(__name__)
 
 
 def _memory_file() -> Path:
@@ -22,7 +25,11 @@ def load_memories() -> list[dict[str, Any]]:
 
     try:
         data = json.loads(memory_file.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except json.JSONDecodeError as exc:
+        logger.warning("Could not parse memory file %s: %s", memory_file, exc)
+        return []
+    except OSError as exc:
+        logger.warning("Could not read memory file %s: %s", memory_file, exc)
         return []
 
     if isinstance(data, list):

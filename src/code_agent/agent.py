@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 import re
 from typing import Any
@@ -22,6 +23,7 @@ from .memory import (
 )
 
 console = Console()
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are a careful coding agent running locally.
 
@@ -99,8 +101,8 @@ class Agent:
         try:
             from .context import set_embed_model
             set_embed_model(self.config.embed_model)
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Could not configure the embedding model: %s", exc)
 
         system = SYSTEM_PROMPT
         if self.config.system_prompt_extra.strip():
@@ -118,8 +120,8 @@ class Agent:
                 console.print(f"[dim]Indexed {n} files for embedding search[/dim]")
 
 
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Could not build the embedding index: %s", exc)
 
     # ---------- Session helpers ----------
 
@@ -182,8 +184,12 @@ class Agent:
     def save(self, name: str | None = None) -> None:
         name = name or self.session_name
         self.session_name = name
-        path = save_session(name, self.messages, self.config.model)
-        console.print(f"[green]Session saved:[/green] {path}")
+        try:
+            path = save_session(name, self.messages, self.config.model)
+            console.print(f"[green]Session saved:[/green] {path}")
+        except (OSError, ValueError) as exc:
+            console.print(f"[bold red]Could not save session:[/bold red] {exc}")
+            logger.error("Could not save session %s: %s", name, exc)
 
     def load(self, name: str) -> bool:
         data = load_session(name)
@@ -259,8 +265,8 @@ class Agent:
                 "role": "assistant",
                 "content": "Understood. I have the project structure."
             })
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Could not add the repository overview: %s", exc)
 
     def _inject_smart_context(self, user_input: str) -> None:
         """Inject relevant files using embeddings."""

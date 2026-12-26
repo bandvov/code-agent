@@ -181,6 +181,10 @@ Re-reads relevant context
 Attempts to fix the problem
 Re-runs tests when appropriate
 
+Corrupt session, memory, or embedding-cache files are reported through logging
+instead of being treated as successful empty data. Session-save failures and
+optional repository/embedding initialization failures are shown clearly.
+
 ## Git Worktree Isolation
 When `use_worktree: true` or when `/worktree [branch]` is used, the agent creates
 a branch and worktree under `.code-agent/worktrees/`. File and shell operations

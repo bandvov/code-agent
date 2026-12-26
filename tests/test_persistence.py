@@ -86,3 +86,25 @@ def test_invalid_session_names_are_rejected(workspace):
         pass
     else:
         raise AssertionError("Invalid session name should raise")
+
+
+def test_corrupt_session_is_reported(workspace, caplog):
+    safety.set_workspace(workspace)
+    sessions_dir = workspace / ".code-agent" / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "broken.json").write_text("{broken", encoding="utf-8")
+
+    assert session.load_session("broken") is None
+    assert session.list_sessions() == []
+    assert "Could not load session" in caplog.text
+    assert "Skipping unreadable session" in caplog.text
+
+
+def test_corrupt_memory_is_reported(workspace, caplog):
+    safety.set_workspace(workspace)
+    memory_dir = workspace / ".code-agent"
+    memory_dir.mkdir(parents=True)
+    (memory_dir / "memory.json").write_text("{broken", encoding="utf-8")
+
+    assert memory.load_memories() == []
+    assert "Could not parse memory file" in caplog.text

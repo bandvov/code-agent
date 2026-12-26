@@ -132,3 +132,15 @@ def test_embedding_cache_isolated_by_model(workspace, monkeypatch):
     context.set_embed_model("model-b")
     assert context.prune_embedding_cache() >= 1
     assert not any(context._cache_dir().glob("*.json"))
+
+
+def test_corrupt_embedding_cache_is_reported(workspace, caplog):
+    safety.set_workspace(workspace)
+    source = workspace / "source.py"
+    source.write_text("source", encoding="utf-8")
+    cache_dir = context._cache_dir()
+    cache_file = cache_dir / f"{context._file_hash(source)}.json"
+    cache_file.write_text("{broken", encoding="utf-8")
+
+    assert context._load_cache(source) is None
+    assert "Ignoring invalid embedding cache" in caplog.text
