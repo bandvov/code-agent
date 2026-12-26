@@ -8,7 +8,8 @@ from pathlib import Path
 import os
 
 from rich.console import Console
-from .safety import resolve_safe_path, is_dangerous_command, WORKSPACE
+from .safety import resolve_safe_path, is_dangerous_command
+from . import safety as safety_module
 from .config import AgentConfig
 from .memory import (
     add_memory,
@@ -69,7 +70,7 @@ def run_shell(command: str) -> str:
         result = subprocess.run(
             command,
             shell=True,
-            cwd=WORKSPACE,
+            cwd=safety_module.WORKSPACE,
             capture_output=True,
             text=True,
             timeout=30,
@@ -123,7 +124,7 @@ def search_code(query: str, path: str = ".", file_pattern: str = "*") -> str:
             text = file_path.read_text(encoding="utf-8", errors="ignore")
             for i, line in enumerate(text.splitlines(), 1):
                 if pattern.search(line):
-                    rel = file_path.relative_to(WORKSPACE)
+                    rel = file_path.relative_to(safety_module.WORKSPACE)
                     matches.append(f"{rel}:{i}: {line.strip()}")
                     if len(matches) >= 50:  # limit results
                         matches.append("... (truncated)")
@@ -310,7 +311,7 @@ def apply_edits(edits: list[dict], dry_run: bool = True) -> str:
 
 
 def repo_map(max_depth: int = 3, max_files: int = 80) -> str:
-    root = WORKSPACE
+    root = safety_module.WORKSPACE
     important = []
     tree_lines = []
     total_files = 0
@@ -386,7 +387,7 @@ def detect_and_run_tests() -> str:
     Try to detect the project's test runner and execute it.
     Returns the output of the test command.
     """
-    root = WORKSPACE
+    root = safety_module.WORKSPACE
 
     # Detection order (most common first)
     candidates = [
@@ -419,7 +420,7 @@ def create_worktree(branch_name: str | None = None) -> str:
     Create an isolated git worktree + branch for the agent to work in.
     Returns the path to the new worktree.
     """
-    root = WORKSPACE
+    root = safety_module.WORKSPACE
 
     # Must be a git repo
     if not (root / ".git").exists() and not (root / ".git").is_file():
@@ -456,7 +457,7 @@ def cleanup_worktree(branch_name: str) -> str:
     """
     Remove a previously created worktree and optionally delete the branch.
     """
-    worktree_path = WORKSPACE / ".code-agent" / \
+    worktree_path = safety_module.WORKSPACE / ".code-agent" / \
         "worktrees" / branch_name.replace("/", "-")
 
     # Remove worktree

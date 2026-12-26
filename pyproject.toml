@@ -18,8 +18,17 @@ dependencies = [
     "python-dotenv>=1.0.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
 [project.scripts]
 code-agent = "code_agent.main:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/code_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

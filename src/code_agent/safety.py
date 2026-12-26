@@ -20,7 +20,9 @@ def set_workspace(path: Path | str) -> None:
 def resolve_safe_path(path: str) -> Path:
     """Resolve path and ensure it stays inside WORKSPACE."""
     p = (WORKSPACE / path).resolve()
-    if not str(p).startswith(str(WORKSPACE)):
+    try:
+        p.relative_to(WORKSPACE)
+    except ValueError:
         raise PermissionError(f"Path escapes workspace: {path}")
     return p
 
