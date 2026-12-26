@@ -5,17 +5,22 @@ It can read and edit your codebase, run shell commands, search code, manage git,
 
 ## Features
 - **Fully local** — works with any Ollama model
-- Smart context packing (automatically finds relevant files)
+- Smart embedding-based context packing
 - Multi-file edits with dry-run preview
 - Planning step (`think` tool)
-- Automatic test running after edits
+- Automatic test detection and execution after edits
 - Error recovery (detects failures and forces fix loops)
-- Optional git worktree isolation
-- Session persistence (`/save`, `/load`)
+- Optional Git worktree isolation with branch validation
+- Workspace-safe file operations
+- Destructive-command and outside-workspace redirection blocking
+- Atomic session and memory persistence (`/save`, `/load`)
 - Long-term project memory (`/remember`, `/memory`, `/forget`)
 - Safety confirmations before writing files or running commands
+- Configurable tool disabling
 - Repo map + code search
 - Streaming responses
+- Workspace-aware embedding caches
+- Slash-command completion
 
 ## Requirements
 - Python 3.10+
@@ -33,6 +38,15 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 
 # Install in editable mode
 pip install -e .
+
+# Include the development/test dependencies
+pip install -e ".[dev]"
+```
+
+Windows PowerShell activation is:
+
+```powershell
+.venv\Scripts\Activate.ps1
 ```
 
 ## Usage
@@ -49,6 +63,7 @@ you> Show me the git diff
 |Command|Description|
 |-------|-----------|
 |`/clear`| Reset conversation history|
+|`/help`|Show available commands|
 |`/save [name]`|Save current session|
 |`/load <name>`|Load a saved session|
 |`/sessions`|List saved sessions|
@@ -57,11 +72,19 @@ you> Show me the git diff
 |`/memory`|List saved memories|
 |`/forget <id/text>`|Forget a memory|
 |`/forget-all`|Clear all memories|
+|`/worktree [branch]`|Create an isolated Git worktree and switch to it|
+|`/cleanup-worktree [branch]`|Remove the active worktree and branch|
+|`/worktrees`|List Git worktrees|
+|`/tokens`|Show token usage for the current session|
 |`exit / quit`|Quit the agent|
 
-Sessions are stored in `.code-agent/sessions/` inside your project.
-Memories are stored in `.code-agent/memory.json` inside your project and are
-included automatically in future sessions.
+Sessions are stored in `.code-agent/sessions/` inside the original project
+workspace. Memories are stored in `.code-agent/memory.json` inside the original
+workspace and are included automatically in future sessions.
+
+When a worktree is active, file and shell operations use the worktree while
+sessions and memories remain in the original project workspace. Session and
+memory JSON writes are atomic, and session names are validated.
 
 ## Configuration
 Create a `.code-agent.yaml` file in the root of your project:
@@ -87,6 +110,9 @@ require_confirmation:
   - search_replace
   - apply_edits
   - run_shell
+
+# Optionally disable tools entirely
+disabled_tools: []
 ```
 The agent automatically discovers this file by walking up the directory tree.
 
@@ -111,9 +137,30 @@ The agent automatically discovers this file by walking up the directory tree.
 |`create_worktree`|Create isolated git worktree + branch|
 |`cleanup_worktree`|Remove a worktree and its branch|
 |`list_worktrees`|List existing git worktrees|
+|`active_worktree`|Show the active agent worktree and branch|
 
 ## Automatic Testing
-When `auto_test: true`, the agent is encouraged to run tests after making code changes. It automatically detects common test runners (`pytest`, `npm test`, `cargo test`, `go test`, etc.).
+When `auto_test: true`, the agent is encouraged to run tests after making code changes. It detects pytest, Django, unittest, npm, Cargo, Go, and Make projects.
+
+## Development Tests
+Run the test suite with:
+
+```bash
+python -m pytest
+```
+
+The suite covers configuration, safety, file tools, sessions, memories,
+workspace-aware embedding caches, worktrees, test detection, prompts,
+and worktree persistence. It currently contains 56 tests.
+
+## Workspace and Shell Safety
+File operations are resolved beneath the active workspace. Paths that escape
+the workspace or use a sibling-prefix name are rejected.
+
+Shell execution blocks destructive Unix and Windows commands, privilege
+escalation attempts, redirection outside the workspace, and null bytes.
+Dangerous tool calls also require confirmation when listed in
+`require_confirmation`.
 
 ## Error Recovery
 If a tool fails or tests fail, the agent enters recovery mode:Analyzes the error
@@ -122,7 +169,14 @@ Attempts to fix the problem
 Re-runs tests when appropriate
 
 ## Git Worktree Isolation
-When `use_worktree: true` (or when requested), the agent can create an isolated branch and worktree under `.code-agent/worktrees/`. This keeps experimental changes safely separated from your main working tree.
+When `use_worktree: true` or when `/worktree [branch]` is used, the agent creates
+a branch and worktree under `.code-agent/worktrees/`. File and shell operations
+then switch to that worktree until `/cleanup-worktree [branch]` is used.
+
+Branch names are validated, Git operations use argument-based subprocess calls,
+and only one agent worktree can be active at a time.
+Cleanup restores the original workspace and preserves sessions and memories
+stored in the original project directory.
 
 ## Tips
 - Prefer larger coding models (14B+) for better tool use and reasoning.
