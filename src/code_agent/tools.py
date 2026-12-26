@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 import re
 import shutil
 import subprocess
@@ -390,32 +391,91 @@ def detect_and_run_tests() -> str:
     Try to detect the project's test runner and execute it.
     Returns the output of the test command.
     """
+    command = detect_test_command()
+    if command:
+        return run_shell(command)
+    return "No test suite detected."
+
+
+def detect_test_command() -> str | None:
+    """Detect a project's test command without executing it."""
     root = safety_module.WORKSPACE
 
-    # Detection order (most common first)
-    candidates = [
-        # Python
-        (root / "pyproject.toml", "pytest -q"),
-        (root / "pytest.ini", "pytest -q"),
-        (root / "setup.cfg", "pytest -q"),
-        (root / "tox.ini", "pytest -q"),
-        (root / "manage.py", "python manage.py test"),
-        # Node
-        (root / "package.json", "npm test -- --watchAll=false"),
-        # Rust
-        (root / "Cargo.toml", "cargo test"),
-        # Go
-        (root / "go.mod", "go test ./..."),
-        # Generic fallback
-        (root / "Makefile", "make test"),
-    ]
+    if (root / "manage.py").is_file():
+        return "python manage.py test"
 
-    for marker, command in candidates:
-        if marker.exists():
-            return run_shell(command)
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            text = pyproject.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
 
-    # Last resort: try pytest anyway
-    return run_shell("pytest -q")
+        if "[tool.pytest.ini_options]" in text or re.search(
+            r"pytest(?:[<>=!~]|[\"'\]])", text, re.IGNORECASE
+        ):
+            return "python -m pytest -q"
+
+    if (root / "pytest.ini").is_file() or (root / "tox.ini").is_file():
+        return "python -m pytest -q"
+
+    setup_cfg = root / "setup.cfg"
+    if setup_cfg.is_file():
+        try:
+            setup_text = setup_cfg.read_text(encoding="utf-8")
+        except OSError:
+            setup_text = ""
+        if "[tool:pytest]" in setup_text:
+            return "python -m pytest -q"
+
+    if (root / "package.json").is_file():
+        try:
+            package = json.loads(
+                (root / "package.json").read_text(encoding="utf-8")
+            )
+            scripts = package.get("scripts", {})
+            if "test" in scripts:
+                return "npm test -- --watchAll=false"
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    if (root / "Cargo.toml").is_file():
+        return "cargo test"
+    if (root / "go.mod").is_file():
+        return "go test ./..."
+    if (root / "Makefile").is_file():
+        try:
+            makefile = (root / "Makefile").read_text(encoding="utf-8")
+        except OSError:
+            makefile = ""
+        if re.search(r"^test\s*:", makefile, re.MULTILINE):
+            return "make test"
+
+    test_dirs = (root / "tests", root / "test")
+    has_python_tests = any(
+        directory.is_dir()
+        and any(
+            path.is_file()
+            and (
+                path.name.startswith("test_")
+                or path.name.startswith("test")
+                and path.suffix == ".py"
+            )
+            for path in directory.rglob("*")
+        )
+        for directory in test_dirs
+    )
+    if has_python_tests:
+        if pyproject.is_file():
+            try:
+                text = pyproject.read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            if "pytest" in text.lower():
+                return "python -m pytest -q"
+        return "python -m unittest discover -q"
+
+    return None
 
 
 def create_worktree(branch_name: str | None = None) -> str:
