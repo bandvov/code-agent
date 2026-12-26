@@ -6,12 +6,30 @@ WORKSPACE: Path = Path.cwd().resolve()
 
 
 FORBIDDEN_SHELL = [
-    r"\brm\s+-rf\b",
+    r"(^|[;&|\s])rm(?:\s+[^;&|]*)?\s+-[^\s]*r[^\s]*f\b",
+    r"(^|[;&|\s])rm\s+-rf\b",
     r"\bsudo\b",
     r"\bmkfs\b",
     r"\bdd\b",
     r">\s*/dev/",
+    r"(^|[;&|\s])rd\s+[/\\]?s\b",
+    r"(^|[;&|\s])rmdir\s+[/\\]?s\b",
+    r"(^|[;&|\s])del\s+[/\\](?:s|f)\b",
+    r"(^|[;&|\s])remove-item\b",
+    r"\bformat(?:\.com)?\s+[a-z]:",
+    r"\bdiskpart\b",
+    r"\bbcdedit\b",
+    r"\bshutdown(?:\.exe)?\b",
+    r"\breg(?:\.exe)?\s+delete\b",
 ]
+
+OUTSIDE_REDIRECTION = (
+    r"(?:^|[\s])(?:>|>>)\s*(?:"
+    r"/(?:[^/\s]|$)|"
+    r"[a-zA-Z]:[\\/]|"
+    r"\.\.[\\/]"
+    r")"
+)
 
 def set_workspace(path: Path | str) -> None:
     global WORKSPACE
@@ -20,14 +38,18 @@ def set_workspace(path: Path | str) -> None:
 def resolve_safe_path(path: str) -> Path:
     """Resolve path and ensure it stays inside WORKSPACE."""
     p = (WORKSPACE / path).resolve()
-    try:
-        p.relative_to(WORKSPACE)
-    except ValueError:
+    if not p.is_relative_to(WORKSPACE):
         raise PermissionError(f"Path escapes workspace: {path}")
     return p
 
 
 def is_dangerous_command(cmd: str) -> bool:
+    if not cmd or "\x00" in cmd:
+        return True
+
+    if re.search(OUTSIDE_REDIRECTION, cmd, re.IGNORECASE):
+        return True
+
     for pattern in FORBIDDEN_SHELL:
         if re.search(pattern, cmd, re.IGNORECASE):
             return True

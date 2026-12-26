@@ -27,7 +27,22 @@ def test_resolve_safe_path_rejects_sibling_prefix(workspace):
 
 @pytest.mark.parametrize(
     "command",
-    ["rm -rf /", "sudo apt update", "mkfs /dev/sda", "dd if=x of=y"],
+    [
+        "rm -rf /",
+        "sudo apt update",
+        "mkfs /dev/sda",
+        "dd if=x of=y",
+        "rd /s /q C:\\temp",
+        "rmdir /S /Q C:\\temp",
+        "del /s /f *.txt",
+        "Remove-Item -Recurse -Force C:\\temp",
+        "format C:",
+        "diskpart",
+        "shutdown /s /t 0",
+        "reg delete HKCU\\Software\\Test",
+        "echo test > C:\\temp\\out.txt",
+        "echo test > ..\\out.txt",
+    ],
 )
 def test_dangerous_commands_are_blocked(command):
     assert is_dangerous_command(command)
