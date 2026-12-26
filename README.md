@@ -169,6 +169,12 @@ escalation attempts, redirection outside the workspace, and null bytes.
 Dangerous tool calls also require confirmation when listed in
 `require_confirmation`.
 
+`run_shell` uses argument-based subprocess execution without a system shell.
+Only a predefined allowlist of development executables is accepted, and shell
+operators such as `&&`, `|`, `;`, redirection, command substitution, and
+backticks are rejected. Git worktree operations use argument-based Git calls
+independently of `run_shell`.
+
 ## Error Recovery
 If a tool fails or tests fail, the agent enters recovery mode:Analyzes the error
 Re-reads relevant context

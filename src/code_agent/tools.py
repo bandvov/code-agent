@@ -9,7 +9,12 @@ from pathlib import Path
 import os
 
 from rich.console import Console
-from .safety import resolve_safe_path, is_dangerous_command
+from .safety import (
+    resolve_safe_path,
+    is_dangerous_command,
+    split_shell_command,
+    is_allowed_executable,
+)
 from . import safety as safety_module
 from .config import AgentConfig
 from .memory import (
@@ -69,12 +74,15 @@ def list_dir(path: str = ".") -> str:
 
 
 def run_shell(command: str) -> str:
-    if is_dangerous_command(command):
+    if is_dangerous_command(command) or not is_allowed_executable(command):
+        return "Error: Command blocked by safety filter"
+    arguments = split_shell_command(command)
+    if arguments is None:
         return "Error: Command blocked by safety filter"
     try:
         result = subprocess.run(
-            command,
-            shell=True,
+            arguments,
+            shell=False,
             cwd=safety_module.WORKSPACE,
             capture_output=True,
             text=True,
