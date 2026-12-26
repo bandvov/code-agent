@@ -96,6 +96,11 @@ class Agent:
 
         if self.config.workspace:
             set_workspace(Path.cwd() / self.config.workspace)
+        try:
+            from .context import set_embed_model
+            set_embed_model(self.config.embed_model)
+        except Exception:
+            pass
 
         system = SYSTEM_PROMPT
         if self.config.system_prompt_extra.strip():

@@ -98,3 +98,37 @@ def test_embedding_cache_follows_workspace_changes(workspace, tmp_path, monkeypa
 
     relevant = context.find_relevant_files_embedding("second", max_files=6)
     assert second / "second.py" in relevant
+
+
+def test_embedding_cache_prunes_deleted_and_changed_files(workspace, monkeypatch):
+    safety.set_workspace(workspace)
+    context.set_embed_model("test-embed-model")
+    source = workspace / "source.py"
+    source.write_text("before", encoding="utf-8")
+    monkeypatch.setattr(context, "_embed", lambda text: [1.0, 0.0])
+
+    assert context.build_or_update_index() >= 1
+    source.write_text("after", encoding="utf-8")
+
+    removed = context.prune_embedding_cache()
+    assert removed >= 1
+    assert not any(context._cache_dir().glob("*.json"))
+
+    assert context.build_or_update_index() >= 1
+    source.unlink()
+    assert context.prune_embedding_cache() >= 1
+
+
+def test_embedding_cache_isolated_by_model(workspace, monkeypatch):
+    safety.set_workspace(workspace)
+    source = workspace / "model.py"
+    source.write_text("model cache", encoding="utf-8")
+    monkeypatch.setattr(context, "_embed", lambda text: [1.0, 0.0])
+
+    context.set_embed_model("model-a")
+    assert context.build_or_update_index() >= 1
+    assert any(context._cache_dir().glob("*.json"))
+
+    context.set_embed_model("model-b")
+    assert context.prune_embedding_cache() >= 1
+    assert not any(context._cache_dir().glob("*.json"))

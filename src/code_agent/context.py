@@ -11,13 +11,18 @@ from . import safety
 EMBED_MODEL = "nomic-embed-text"      # good default, pull with: ollama pull nomic-embed-text
 MAX_FILES_TO_EMBED = 120              # limit for speed
 MAX_CHARS_PER_FILE = 3000
+
+
+def set_embed_model(model: str) -> None:
+    global EMBED_MODEL
+    EMBED_MODEL = model.strip() or "nomic-embed-text"
+
+
 def _cache_dir() -> Path:
     cache_dir = safety.WORKSPACE / ".code-agent" / "embeddings"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
 
-
-CACHE_DIR = _cache_dir()
 
 CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
@@ -42,7 +47,12 @@ def _should_skip(path: Path) -> bool:
 def _file_hash(path: Path) -> str:
     h = hashlib.md5()
     h.update(str(path).encode())
-    h.update(str(path.stat().st_mtime).encode())
+    h.update(str(path.stat().st_size).encode())
+    h.update(str(path.stat().st_mtime_ns).encode())
+    try:
+        h.update(path.read_bytes()[:MAX_CHARS_PER_FILE])
+    except OSError:
+        pass
     return h.hexdigest()
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -69,7 +79,12 @@ def _load_cache(path: Path) -> Optional[dict]:
     cache_file = _cache_dir() / f"{_file_hash(path)}.json"
     if cache_file.exists():
         try:
-            return json.loads(cache_file.read_text(encoding="utf-8"))
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+            if data.get("embed_model") != EMBED_MODEL:
+                return None
+            if data.get("path") != str(path.relative_to(safety.WORKSPACE)):
+                return None
+            return data
         except Exception:
             return None
     return None
@@ -79,10 +94,56 @@ def _save_cache(path: Path, embedding: list[float], preview: str) -> None:
     cache_file = cache_dir / f"{_file_hash(path)}.json"
     data = {
         "path": str(path.relative_to(safety.WORKSPACE)),
+        "embed_model": EMBED_MODEL,
         "embedding": embedding,
         "preview": preview[:500],
     }
-    cache_file.write_text(json.dumps(data), encoding="utf-8")
+    temporary_file = cache_file.with_suffix(".json.tmp")
+    temporary_file.write_text(json.dumps(data), encoding="utf-8")
+    temporary_file.replace(cache_file)
+
+
+def prune_embedding_cache(cache_dir: Path | None = None) -> int:
+    """Remove entries for deleted, moved, changed, or differently modeled files."""
+    cache_dir = cache_dir or _cache_dir()
+    removed = 0
+
+    for cache_file in cache_dir.glob("*.json"):
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+            relative = data.get("path")
+            if not isinstance(relative, str):
+                cache_file.unlink()
+                removed += 1
+                continue
+
+            path = (safety.WORKSPACE / relative).resolve()
+            if not path.is_relative_to(safety.WORKSPACE) or not path.is_file():
+                cache_file.unlink()
+                removed += 1
+                continue
+            if data.get("embed_model") != EMBED_MODEL:
+                cache_file.unlink()
+                removed += 1
+                continue
+            if cache_file.name != f"{_file_hash(path)}.json":
+                cache_file.unlink()
+                removed += 1
+                continue
+        except (json.JSONDecodeError, OSError, ValueError):
+            try:
+                cache_file.unlink()
+                removed += 1
+            except OSError:
+                pass
+
+    for temporary_file in cache_dir.glob("*.tmp"):
+        try:
+            temporary_file.unlink()
+        except OSError:
+            pass
+
+    return removed
 
 # ----------------------------
 # Main functions
@@ -93,6 +154,9 @@ def build_or_update_index(max_files: int = MAX_FILES_TO_EMBED) -> int:
     Embed files in the repo (with caching).
     Returns number of files indexed.
     """
+    cache_dir = _cache_dir()
+    prune_embedding_cache(cache_dir)
+
     indexed = 0
     for path in safety.WORKSPACE.rglob("*"):
         if indexed >= max_files:
@@ -126,6 +190,7 @@ def find_relevant_files_embedding(query: str, max_files: int = 6) -> list[Path]:
     """
     Find most relevant files using embedding similarity.
     """
+    prune_embedding_cache()
     query_emb = _embed(query)
     if not query_emb:
         return []
