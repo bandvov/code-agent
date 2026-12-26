@@ -151,7 +151,14 @@ python -m pytest
 
 The suite covers configuration, safety, file tools, sessions, memories,
 workspace-aware embedding caches, worktrees, test detection, prompts,
-and worktree persistence. It currently contains 56 tests.
+and worktree persistence. It also creates a terminal coverage report and
+`coverage.xml` after each run.
+
+To run tests without coverage reporting:
+
+```bash
+python -m pytest -o addopts="-q"
+```
 
 ## Workspace and Shell Safety
 File operations are resolved beneath the active workspace. Paths that escape

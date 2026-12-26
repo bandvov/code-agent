@@ -1,0 +1,6 @@
+.venv/
+.code-agent/
+.coverage
+coverage.xml
+__pycache__/
+*.py[cod]
