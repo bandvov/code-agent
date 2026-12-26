@@ -367,7 +367,7 @@ class Agent:
             "role": "user",
             "content": f"Worktree isolation result:\n{result}\n\nWork inside this worktree from now on."
         })
-        self._worktree_created = True
+        self._worktree_created = result.startswith("Created isolated worktree")
 
     def _accumulate_usage(self) -> None:
         """Add the last LLM call usage into the session totals."""

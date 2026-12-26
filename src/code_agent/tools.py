@@ -20,6 +20,9 @@ from .memory import (
 
 console = Console()
 
+_ORIGINAL_WORKSPACE: Path | None = None
+_ACTIVE_WORKTREE: Path | None = None
+
 # Extensions we consider "source code"
 CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
@@ -420,6 +423,8 @@ def create_worktree(branch_name: str | None = None) -> str:
     Create an isolated git worktree + branch for the agent to work in.
     Returns the path to the new worktree.
     """
+    global _ORIGINAL_WORKSPACE, _ACTIVE_WORKTREE
+
     root = safety_module.WORKSPACE
 
     # Must be a git repo
@@ -445,6 +450,10 @@ def create_worktree(branch_name: str | None = None) -> str:
     if "Error" in result or "fatal" in result.lower():
         return f"Failed to create worktree:\n{result}"
 
+    _ORIGINAL_WORKSPACE = root
+    _ACTIVE_WORKTREE = worktree_path
+    safety_module.set_workspace(worktree_path)
+
     return (
         f"Created isolated worktree\n"
         f"  Branch : {branch_name}\n"
@@ -457,8 +466,15 @@ def cleanup_worktree(branch_name: str) -> str:
     """
     Remove a previously created worktree and optionally delete the branch.
     """
-    worktree_path = safety_module.WORKSPACE / ".code-agent" / \
-        "worktrees" / branch_name.replace("/", "-")
+    global _ORIGINAL_WORKSPACE, _ACTIVE_WORKTREE
+
+    worktree_path = (
+        _ACTIVE_WORKTREE
+        or safety_module.WORKSPACE / ".code-agent" / "worktrees"
+        / branch_name.replace("/", "-")
+    )
+    original_workspace = _ORIGINAL_WORKSPACE or safety_module.WORKSPACE
+    safety_module.set_workspace(original_workspace)
 
     # Remove worktree
     result1 = run_shell(f'git worktree remove --force "{worktree_path}"')
@@ -469,6 +485,9 @@ def cleanup_worktree(branch_name: str) -> str:
     # Cleanup folder if it still exists
     if worktree_path.exists():
         shutil.rmtree(worktree_path, ignore_errors=True)
+
+    _ORIGINAL_WORKSPACE = None
+    _ACTIVE_WORKTREE = None
 
     return f"Cleanup result:\n{result1}\n{result2}"
 
