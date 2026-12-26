@@ -3,6 +3,7 @@ import re
 
 # Restrict all file operations to this directory (and below)
 WORKSPACE: Path = Path.cwd().resolve()
+DATA_WORKSPACE: Path = WORKSPACE
 
 
 FORBIDDEN_SHELL = [
@@ -31,9 +32,11 @@ OUTSIDE_REDIRECTION = (
     r")"
 )
 
-def set_workspace(path: Path | str) -> None:
-    global WORKSPACE
+def set_workspace(path: Path | str, *, update_data_workspace: bool = True) -> None:
+    global WORKSPACE, DATA_WORKSPACE
     WORKSPACE = Path(path).resolve()
+    if update_data_workspace:
+        DATA_WORKSPACE = WORKSPACE
 
 def resolve_safe_path(path: str) -> Path:
     """Resolve path and ensure it stays inside WORKSPACE."""

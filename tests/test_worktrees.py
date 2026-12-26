@@ -61,6 +61,24 @@ def test_cleanup_uses_active_branch_without_shell_injection(workspace):
     assert tools.active_worktree() == "No active agent worktree."
 
 
+def test_sessions_and_memory_survive_worktree_cleanup(workspace):
+    from code_agent import memory, session
+
+    _init_git_repo(workspace)
+    safety.set_workspace(workspace)
+    session.save_session("durable", [{"role": "user", "content": "keep"}], "model")
+    memory.save_memory("keep memory", limit=10)
+
+    assert tools.create_worktree("durable/state").startswith("Created")
+    assert session.load_session("durable")["messages"][0]["content"] == "keep"
+    assert memory.load_memories()[0]["content"] == "keep memory"
+
+    assert tools.cleanup_worktree("durable/state").startswith("Cleanup result:")
+    assert safety.WORKSPACE == workspace.resolve()
+    assert session.load_session("durable")["messages"][0]["content"] == "keep"
+    assert memory.load_memories()[0]["content"] == "keep memory"
+
+
 def test_embedding_cache_follows_workspace_changes(workspace, tmp_path, monkeypatch):
     first = workspace / "first.py"
     first.write_text("first workspace", encoding="utf-8")

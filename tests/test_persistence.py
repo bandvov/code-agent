@@ -73,3 +73,16 @@ def test_sessions_and_memories_follow_workspace(workspace, tmp_path, monkeypatch
     assert (workspace / ".code-agent" / "sessions" / "workspace-a.json").is_file()
     assert (second / ".code-agent" / "sessions" / "workspace-b.json").is_file()
     assert memory.load_memories()[0]["content"] == "memory-b"
+
+
+def test_invalid_session_names_are_rejected(workspace):
+    safety.set_workspace(workspace)
+
+    assert session.load_session("../escape") is None
+    assert session.delete_session("../escape") is False
+    try:
+        session.save_session("../escape", [], "model")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid session name should raise")

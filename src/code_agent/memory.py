@@ -5,11 +5,8 @@ from typing import Any
 from . import safety
 
 
-MEMORY_FILE = Path(".code-agent") / "memory.json"
-
-
 def _memory_file() -> Path:
-    return safety.WORKSPACE / ".code-agent" / "memory.json"
+    return safety.DATA_WORKSPACE / ".code-agent" / "memory.json"
 
 
 def _ensure_memory_dir() -> Path:
@@ -54,10 +51,13 @@ def save_memory(content: str, limit: int = 100) -> dict[str, Any] | None:
         if str(memory.get("content", "")).strip() == content:
             return memory
 
-    memory_id = max(
-        (int(memory.get("id", 0)) for memory in memories),
-        default=0,
-    ) + 1
+    memory_ids = []
+    for memory in memories:
+        try:
+            memory_ids.append(int(memory.get("id", 0)))
+        except (TypeError, ValueError):
+            continue
+    memory_id = max(memory_ids, default=0) + 1
     memory = {
         "id": memory_id,
         "content": content,
@@ -67,11 +67,13 @@ def save_memory(content: str, limit: int = 100) -> dict[str, Any] | None:
     if limit > 0:
         memories = memories[-limit:]
 
-    _ensure_memory_dir()
-    _memory_file().write_text(
+    memory_file = _ensure_memory_dir()
+    temporary_file = memory_file.with_suffix(".json.tmp")
+    temporary_file.write_text(
         json.dumps({"memories": memories}, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
+    temporary_file.replace(memory_file)
     return memory
 
 
@@ -87,7 +89,11 @@ def delete_memory(reference: str | int) -> bool:
     if isinstance(reference, int) or str(reference).strip().isdigit():
         target_id = int(reference)
         for memory in memories:
-            if int(memory.get("id", 0)) == target_id:
+            try:
+                matches = int(memory.get("id", 0)) == target_id
+            except (TypeError, ValueError):
+                matches = False
+            if matches:
                 removed = True
             else:
                 remaining.append(memory)
@@ -100,11 +106,13 @@ def delete_memory(reference: str | int) -> bool:
                 remaining.append(memory)
 
     if removed:
-        _ensure_memory_dir()
-        _memory_file().write_text(
+        memory_file = _ensure_memory_dir()
+        temporary_file = memory_file.with_suffix(".json.tmp")
+        temporary_file.write_text(
             json.dumps({"memories": remaining}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+        temporary_file.replace(memory_file)
     return removed
 
 
@@ -113,11 +121,13 @@ def forget_memory(reference: str | int) -> bool:
 
 
 def clear_memories() -> None:
-    _ensure_memory_dir()
-    _memory_file().write_text(
+    memory_file = _ensure_memory_dir()
+    temporary_file = memory_file.with_suffix(".json.tmp")
+    temporary_file.write_text(
         json.dumps({"memories": []}, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
+    temporary_file.replace(memory_file)
 
 
 def format_memories(limit: int | None = None) -> str:

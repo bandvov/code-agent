@@ -5,11 +5,8 @@ from typing import Any
 import re
 from . import safety
 
-SESSIONS_DIR = Path(".code-agent") / "sessions"
-
-
 def _sessions_dir() -> Path:
-    return safety.WORKSPACE / ".code-agent" / "sessions"
+    return safety.DATA_WORKSPACE / ".code-agent" / "sessions"
 
 
 def _ensure_sessions_dir() -> Path:
@@ -80,10 +77,12 @@ def save_session(name: str, messages: list[dict], model: str) -> Path:
         "messages": _to_serializable(messages),
     }
 
-    path.write_text(
+    temporary_path = path.with_suffix(".json.tmp")
+    temporary_path.write_text(
         json.dumps(data, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
+    temporary_path.replace(path)
     return path
 
 

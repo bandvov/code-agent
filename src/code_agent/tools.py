@@ -559,7 +559,7 @@ def create_worktree(branch_name: str | None = None) -> str:
     _ORIGINAL_WORKSPACE = root
     _ACTIVE_WORKTREE = worktree_path
     _ACTIVE_BRANCH = branch_name
-    safety_module.set_workspace(worktree_path)
+    safety_module.set_workspace(worktree_path, update_data_workspace=False)
 
     return (
         f"Created isolated worktree\n"
