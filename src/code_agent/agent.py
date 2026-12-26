@@ -8,7 +8,7 @@ from rich.table import Table
 
 from .context import pack_context_embedding
 
-from .llm import LLM
+from .llm import LLM, LLMError
 from .tools import TOOLS_SCHEMA, execute_tool
 from .config import AgentConfig, load_config
 from .safety import set_workspace
@@ -531,8 +531,17 @@ class Agent:
             console.print(f"[dim]── step {step + 1} ──[/dim]")
 
             # ---------- STREAMING ----------
-            stream = self.llm.chat(
-                self.messages, tools=TOOLS_SCHEMA, stream=True)
+            try:
+                stream = self.llm.chat(
+                    self.messages, tools=TOOLS_SCHEMA, stream=True)
+            except LLMError as exc:
+                console.print(f"[bold red]LLM error:[/bold red] {exc}")
+                self.save()
+                return
+            except Exception as exc:
+                console.print(f"[bold red]LLM error:[/bold red] {exc}")
+                self.save()
+                return
 
             full_content = ""
             tool_calls = []          # collected tool calls
@@ -541,20 +550,32 @@ class Agent:
             # Live printing
             console.print("[bold cyan]assistant>[/bold cyan] ", end="")
 
-            for chunk in stream:
-                message = chunk.get("message", {})
+            try:
+                for chunk in stream:
+                    if not isinstance(chunk, dict):
+                        raise LLMError("Ollama returned an invalid streaming chunk")
+                    message = chunk.get("message", {})
+                    if not isinstance(message, dict):
+                        raise LLMError("Ollama streaming chunk contained an invalid message")
 
-                # Text content
-                content_piece = message.get("content") or ""
-                if content_piece:
-                    full_content += content_piece
-                    console.print(content_piece, end="")
+                    # Text content
+                    content_piece = message.get("content") or ""
+                    if isinstance(content_piece, str) and content_piece:
+                        full_content += content_piece
+                        console.print(content_piece, end="")
 
-                # Tool calls (Ollama streams them too)
-                if "tool_calls" in message and message["tool_calls"]:
-                    # In practice Ollama usually sends the full tool_calls at once
-                    # but we handle both cases
-                    tool_calls = message["tool_calls"]
+                    # Tool calls (Ollama streams them too)
+                    chunk_tool_calls = message.get("tool_calls")
+                    if isinstance(chunk_tool_calls, list):
+                        tool_calls = chunk_tool_calls
+            except LLMError as exc:
+                console.print(f"\n[bold red]LLM error:[/bold red] {exc}")
+                self.save()
+                return
+            except Exception as exc:
+                console.print(f"\n[bold red]LLM error:[/bold red] {exc}")
+                self.save()
+                return
 
             console.print()          # newline after streaming finishes
 
@@ -573,13 +594,33 @@ class Agent:
             # ---------- TOOL EXECUTION ----------
             if tool_calls:
                 for call in tool_calls:
-                    name = call["function"]["name"]
-                    args = call["function"]["arguments"]
+                    if not isinstance(call, dict):
+                        console.print("[bold red]LLM error:[/bold red] Invalid tool call")
+                        continue
+                    function = call.get("function")
+                    if not isinstance(function, dict):
+                        console.print("[bold red]LLM error:[/bold red] Invalid tool call")
+                        continue
+                    name = function.get("name")
+                    args = function.get("arguments", {})
+                    if not isinstance(name, str) or not name:
+                        console.print("[bold red]LLM error:[/bold red] Tool call has no name")
+                        continue
                     if isinstance(args, str):
                         try:
                             args = json.loads(args)
                         except json.JSONDecodeError:
-                            args = {}
+                            console.print(
+                                f"[bold red]LLM error:[/bold red] "
+                                f"{name} returned malformed JSON arguments"
+                            )
+                            continue
+                    if not isinstance(args, dict):
+                        console.print(
+                            f"[bold red]LLM error:[/bold red] "
+                            f"{name} arguments must be an object"
+                        )
+                        continue
 
                     console.print(f"[yellow]→ {name}({args})[/yellow]")
                     result = execute_tool(name, args, self.config)
