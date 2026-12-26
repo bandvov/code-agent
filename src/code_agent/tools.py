@@ -965,6 +965,16 @@ def execute_tool(name: str, arguments: dict[str, Any], config: AgentConfig) -> s
     if name in config.disabled_tools:
         return f"Tool '{name}' is disabled in config"
 
+    if name in {"remember", "recall", "forget"} and not config.memory_enabled:
+        return "Memory is disabled in config"
+
+    if name == "remember":
+        content = arguments.get("content", "")
+        memory = add_memory(content, limit=config.memory_limit)
+        if not memory:
+            return "Memory text cannot be empty"
+        return f"Remembered: {memory['content']}"
+
     # Special case: apply_edits
     if name == "apply_edits":
         dry_run = arguments.get("dry_run", True)
