@@ -10,6 +10,11 @@ import os
 from rich.console import Console
 from .safety import resolve_safe_path, is_dangerous_command, WORKSPACE
 from .config import AgentConfig
+from .memory import (
+    add_memory,
+    load_memories,
+    delete_memory,
+)
 # ---------- Actual tool functions ----------
 
 console = Console()
@@ -192,6 +197,29 @@ def think(thought: str) -> str:
     Use this to plan before making edits.
     """
     return "Thought recorded."
+
+
+def remember(content: str) -> str:
+    memory = add_memory(content)
+    if not memory:
+        return "Memory text cannot be empty"
+    return f"Remembered: {memory['content']}"
+
+
+def recall() -> str:
+    memories = load_memories()
+    if not memories:
+        return "No saved memories."
+    return "\n".join(
+        f"{memory['id']}. {memory['content']}"
+        for memory in memories
+    )
+
+
+def forget(reference: str | int) -> str:
+    if delete_memory(reference):
+        return f"Forgot memory: {reference}"
+    return f"Memory '{reference}' not found"
 
 
 def _preview_replace(content: str, old: str, new: str) -> str:
@@ -466,6 +494,9 @@ TOOL_FUNCTIONS = {
     "create_worktree": create_worktree,
     "cleanup_worktree": cleanup_worktree,
     "list_worktrees": list_worktrees,
+    "remember": remember,
+    "recall": recall,
+    "forget": forget,
 }
 
 # OpenAI / Ollama tool schema format
@@ -730,6 +761,42 @@ TOOLS_SCHEMA = [
             "name": "list_worktrees",
             "description": "List all existing git worktrees.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": "Save a durable project preference or fact for future sessions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "Fact or preference to remember"}
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall",
+            "description": "List durable project memories saved across sessions.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget",
+            "description": "Remove a durable project memory by ID or exact text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reference": {"type": "string", "description": "Memory ID or exact memory text"}
+                },
+                "required": ["reference"],
+            },
         },
     },
 ]

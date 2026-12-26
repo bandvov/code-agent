@@ -12,6 +12,7 @@ It can read and edit your codebase, run shell commands, search code, manage git,
 - Error recovery (detects failures and forces fix loops)
 - Optional git worktree isolation
 - Session persistence (`/save`, `/load`)
+- Long-term project memory (`/remember`, `/memory`, `/forget`)
 - Safety confirmations before writing files or running commands
 - Repo map + code search
 - Streaming responses
@@ -52,9 +53,15 @@ you> Show me the git diff
 |`/load <name>`|Load a saved session|
 |`/sessions`|List saved sessions|
 |`/delete <name>`|Delete a session|
+|`/remember <text>`|Save a long-term project memory|
+|`/memory`|List saved memories|
+|`/forget <id/text>`|Forget a memory|
+|`/forget-all`|Clear all memories|
 |`exit / quit`|Quit the agent|
 
 Sessions are stored in `.code-agent/sessions/` inside your project.
+Memories are stored in `.code-agent/memory.json` inside your project and are
+included automatically in future sessions.
 
 ## Configuration
 Create a `.code-agent.yaml` file in the root of your project:
@@ -68,6 +75,8 @@ auto_test: true
 
 # Work in an isolated git worktree + branch
 use_worktree: false
+memory_enabled: true
+memory_limit: 20
 
 system_prompt_extra: |
   This is a FastAPI project using Poetry and pytest.
@@ -85,6 +94,9 @@ The agent automatically discovers this file by walking up the directory tree.
 |Tool|Purpose|
 |----|-------|
 |`think`|Plan before acting|
+|`remember`|Save a durable project fact or preference|
+|`recall`|List long-term project memories|
+|`forget`|Remove a memory by ID or exact text|
 |`repo_map`|Overview of the project structure|
 |`read_file`|Read a file|
 |`search_code`|Search the codebase|

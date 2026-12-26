@@ -8,6 +8,8 @@ class AgentConfig(BaseModel):
     model: str = "qwen2.5-coder:14b"
     max_steps: int = 15
     system_prompt_extra: str = ""
+    memory_enabled: bool = True
+    memory_limit: int = 20
     require_confirmation: list[str] = Field(
         default_factory=lambda: ["write_file", "run_shell", "search_replace", "apply_edits"])
     disabled_tools: list[str] = Field(default_factory=list)

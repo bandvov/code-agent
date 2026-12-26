@@ -13,6 +13,11 @@ SLASH_COMMANDS = [
     "/sessions",
     "/delete",
     "/tokens",
+    "/remember",
+    "/memory",
+    "/memories",
+    "/forget",
+    "/forget-all",
     "exit",
     "quit",
 ]

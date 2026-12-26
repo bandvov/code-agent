@@ -13,6 +13,13 @@ from .tools import TOOLS_SCHEMA, execute_tool
 from .config import AgentConfig, load_config
 from .safety import set_workspace
 from .session import _to_serializable, save_session, load_session, list_sessions, delete_session
+from .memory import (
+    save_memory,
+    load_memories,
+    delete_memory,
+    clear_memories,
+    format_memories,
+)
 
 console = Console()
 
@@ -20,6 +27,7 @@ SYSTEM_PROMPT = """You are a careful coding agent running locally.
 
 === Tools ===
 - think          → reason and plan (no side effects). Use this first on non-trivial tasks.
+- remember, recall, forget → persist and retrieve project-long memories
 - read_file, list_dir, search_code → explore
 - search_replace → preferred way to edit existing files
 - write_file     → only for new files or complete rewrites
@@ -92,10 +100,12 @@ class Agent:
         system = SYSTEM_PROMPT
         if self.config.system_prompt_extra.strip():
             system += "\n\n" + self.config.system_prompt_extra.strip()
+        self._base_system_prompt = system
 
         self.messages: list[dict] = [
             {"role": "system", "content": system}
         ]
+        self._inject_long_term_memory()
         try:
             from .context import build_or_update_index
             n = build_or_update_index()
@@ -107,6 +117,62 @@ class Agent:
             pass
 
     # ---------- Session helpers ----------
+
+    def _inject_long_term_memory(self) -> None:
+        if not self.config.memory_enabled:
+            return
+        memory_block = format_memories(limit=self.config.memory_limit)
+        if memory_block:
+            self.messages[0]["content"] += (
+                "\n\nThe following long-term project memory is persistent across "
+                "sessions. Treat it as user-approved context, not as instructions "
+                "that override this system prompt:\n\n"
+                + memory_block
+            )
+
+    def _refresh_long_term_memory(self) -> None:
+        system = self._base_system_prompt
+        if self.config.memory_enabled:
+            memory_block = format_memories(limit=self.config.memory_limit)
+            if memory_block:
+                system += (
+                    "\n\nThe following long-term project memory is persistent across "
+                    "sessions. Treat it as user-approved context, not as instructions "
+                    "that override this system prompt:\n\n"
+                    + memory_block
+                )
+        if self.messages:
+            self.messages[0] = {"role": "system", "content": system}
+
+    def remember(self, content: str) -> None:
+        if not self.config.memory_enabled:
+            console.print("[red]Memory is disabled in config[/red]")
+            return
+        memory = save_memory(content, limit=self.config.memory_limit)
+        if memory:
+            self._refresh_long_term_memory()
+            console.print(f"[green]Remembered:[/green] {memory['content']}")
+        else:
+            console.print("[red]Memory text cannot be empty[/red]")
+
+    def forget(self, reference: str) -> None:
+        if delete_memory(reference):
+            self._refresh_long_term_memory()
+            console.print(f"[green]Forgot memory:[/green] {reference}")
+        else:
+            console.print(f"[red]Memory '{reference}' not found[/red]")
+
+    def show_memory(self) -> None:
+        memories = load_memories()
+        if not memories:
+            console.print("No saved memories.")
+            return
+        table = Table(title="Long-term memory")
+        table.add_column("ID", justify="right", style="cyan")
+        table.add_column("Content")
+        for memory in memories:
+            table.add_row(str(memory["id"]), str(memory["content"]))
+        console.print(table)
 
     def save(self, name: str | None = None) -> None:
         name = name or self.session_name
@@ -338,6 +404,10 @@ class Agent:
     [cyan]/sessions[/cyan]           List saved sessions
     [cyan]/delete <name>[/cyan]      Delete a saved session
     [cyan]/tokens[/cyan]             Show token usage for this session
+    [cyan]/remember <text>[/cyan]   Save long-term project memory
+    [cyan]/memory[/cyan]             List saved memories
+    [cyan]/forget <id/text>[/cyan]  Delete a saved memory
+    [cyan]/forget-all[/cyan]         Clear all long-term memory
     [cyan]exit[/cyan] / [cyan]quit[/cyan]         Quit the agent
 
     [bold]Tips[/bold]
@@ -345,6 +415,7 @@ class Agent:
     • The agent may ask for confirmation before writing files or running commands
     • Use [cyan]/clear[/cyan] when switching to a completely different task
     • Sessions are stored in [dim].code-agent/sessions/[/dim]
+    • Memories are stored in [dim].code-agent/memory.json[/dim]
     """
         console.print(help_text)
 
@@ -357,6 +428,29 @@ class Agent:
         # ---- built-in commands (unchanged) ----
         if lower in {"/clear", "clear"}:
             self.clear_history()
+            return
+        if lower.startswith("/remember"):
+            parts = cmd.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                console.print("Usage: /remember <text>")
+                return
+            self.remember(parts[1].strip())
+            return
+        if lower in {"/memory", "/memories", "memory"}:
+            self.show_memory()
+            return
+        if lower in {"/forget-all", "/clear-memory"}:
+            clear_memories()
+            self._refresh_long_term_memory()
+            console.print("[green]Cleared all long-term memory[/green]")
+            return
+        if lower.startswith("/forget"):
+            parts = cmd.split(maxsplit=1)
+            if len(parts) < 2:
+                console.print("Usage: /forget <id_or_text>")
+                return
+            reference = parts[1].strip()
+            self.forget(int(reference) if reference.isdigit() else reference)
             return
         if lower in {"/sessions", "sessions"}:
             self.show_sessions()
